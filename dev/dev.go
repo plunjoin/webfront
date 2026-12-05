@@ -409,7 +409,7 @@ func (d *DevServer) watchDirs(root string) {
 		if !entry.IsDir() {
 			return nil
 		}
-		if p != root && ignoredDir(entry.Name()) {
+		if p != d.root && ignoredDir(entry.Name()) {
 			return filepath.SkipDir
 		}
 		if err := d.watcher.Add(p); err != nil {
@@ -424,7 +424,8 @@ func ignoredDir(name string) bool {
 	case "node_modules", "wf_modules", "dist", ".git", ".store", "vendor":
 		return true
 	}
-	return false
+	// Windows 上目录监听会占用句柄，阻止 release 移动暂存产物。
+	return strings.HasPrefix(name, ".wf-release-")
 }
 
 // watch 监听源码变更并广播给所有 HMR 客户端。

@@ -88,6 +88,34 @@ func newHMRServer(t *testing.T, files map[string]string, opts ...Option) (*DevSe
 	return ds, get
 }
 
+// 发布目录无论先于监听存在，还是由 Create 事件发现，都不应被加入监听。
+func TestHMRSkipsReleaseOutput(t *testing.T) {
+	root := t.TempDir()
+	writeGraphFile(t, root, ".wf-release-existing/dist/client.js", "")
+	writeGraphFile(t, root, "src/main.tsx", "")
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watcher.Close()
+	ds := &DevServer{root: root, watcher: watcher}
+	ds.watchDirs(root)
+
+	for _, dir := range []string{".wf-release-new", "dist"} {
+		writeGraphFile(t, root, dir+"/client.js", "")
+		ds.handleWatchEvent(fsnotify.Event{Name: filepath.Join(root, dir), Op: fsnotify.Create})
+	}
+	watched := watcher.WatchList()
+	if len(watched) != 2 {
+		t.Errorf("只应监听项目根目录和 src，实际为 %v", watched)
+	}
+	for _, path := range watched {
+		if path != root && path != filepath.Join(root, "src") {
+			t.Errorf("不应监听 %s", path)
+		}
+	}
+}
+
 func imp(spec, resolved string) module.Import {
 	return module.Import{Specifier: spec, Resolved: resolved, Kind: "import-statement"}
 }
@@ -292,7 +320,7 @@ func TestHMRVersionedSpecifierChain(t *testing.T) {
 		get(p)
 	}
 	ch := captureBatches(t, ds)
-	writeGraphFile(t, ds.root, "src/util.ts", `export const util = 2;`)
+	// 只模拟一次变更。实际写文件也会触发 fsnotify，可能在断言时推进批次号。
 	ds.queueChange("src/util.ts", "/src/util.ts")
 	ds.flushChanges()
 

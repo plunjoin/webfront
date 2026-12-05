@@ -3,7 +3,7 @@
 > 这篇不介绍“怎么用”，只回答**调用之后到底发生了什么**：谁写响应、状态码是什么、错误返回后还能不能写、缓存头是什么。
 > 面向已经能跑通、但想精确控制行为的人。第一次接入看 [接入指南](GUIDE.md)。
 
-下文按当前源码（v0.1.8）描述。版本差异见 [§10](#10-版本差异)。
+下文按当前源码（v0.1.9）描述。版本差异见 [§10](#10-版本差异)。
 
 ## 1. `New(Config)` 与生命周期
 
@@ -384,7 +384,7 @@ func PageFile(url string) string {
 - `-split=false` → 单文件 IIFE：`assets/client.js`，没有 chunks；入口 import 的 CSS 与静态资源仍会落盘为 `client.css` / `<name>-<hash>.<ext>`，不会丢样式。
 - `-mode template` → 只产 `ssr.js`；没有 `assets/` / `index.html` / `pages/`，也不要求客户端入口。`-split` 与 `-prerender` 在这条路径下不生效。
 - `-out` 指定输出目录；相对路径相对**当前工作目录**（不是 `webDir`）。
-- **构建只清理自己管理的固定产物**：成功后按需删除本次不再产出的 `ssr.js`、`pages/`，template 模式还会删 `index.html` / `assets/`；本次没产 CSS 时，旧的 `assets/client.css` 也会先删掉，避免外壳继续引用过期样式。清理只在产物目录位于前端工程内部时执行——`-out web`（工程根）或工程外目录会跳过，宁可留下旧文件也不删源码。删除路由后遗留的旧 chunk、旧 hash 文件、用户自己放进 `dist` 的静态文件不会被清理，仍会被 `//go:embed` 打进二进制；发布构建前建议 `rm -rf <distDir>`。
+- **`wf build` 只清理自己管理的固定产物**：成功后按需删除本次不再产出的 `ssr.js`、`pages/`，template 模式还会删 `index.html` / `assets/`；本次没产 CSS 时，旧的 `assets/client.css` 也会先删掉，避免外壳继续引用过期样式。清理只在产物目录位于前端工程内部时执行。单前端发布可用 `wf release`，默认会用新产物替换整个 `web/dist` 并保留 `.gitkeep`。需要发布的静态文件放在 `web/public`。
 
 ### 8.3 `wf install` 的输入
 
@@ -520,6 +520,12 @@ mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 - `dev/ssr.Factory` 在普通构建返回 nil、`-tags dev` 下返回 `jsruntime.Pool` 工厂；因此 SSR 的引擎链接成本只落在真正调用它的 dev 构建。
 
 ## 10. 版本差异
+
+### v0.1.8 → v0.1.9：发布构建与 `go run .` 自动开发模式
+
+- 新增 `wf release [flags] [appDir] [-- go build 参数...]`：按需安装依赖，前端构建成功后才替换 `web/dist` 并执行 `go build`；失败保留旧产物，`dev` tag 会被拒绝。`-out` 用于应用自定义嵌入目录。
+- 新增 `dev/autodev`：空导入后，普通 `go run .` 自动以 `-tags dev` 重启本地包，获得 DevServer 与前端 HMR；`WF_AUTODEV=0` 关闭。
+- `dev` / `dev/supervise` 的文件监听跳过 `.wf-release-*`，避免 Windows 监听句柄阻塞发布暂存目录的替换与清理。
 
 ### v0.1.7 → v0.1.8：URL 规范化、CSS 边界与开发态 SSR
 

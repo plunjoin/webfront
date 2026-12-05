@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestIsGoChange(t *testing.T) {
@@ -29,6 +31,38 @@ func TestIsGoChange(t *testing.T) {
 	for _, c := range cases {
 		if got := isGoChange(filepath.FromSlash(c.path)); got != c.want {
 			t.Errorf("isGoChange(%q) = %v, want %v", c.path, got, c.want)
+		}
+	}
+}
+
+func TestWatchDirsSkipsReleaseOutput(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"src", ".wf-release-existing"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	s := &supervisor{opt: Options{WatchDir: root}, log: &lockedBuf{}}
+	s.watchDirs(w, root)
+	for _, dir := range []string{".wf-release-new", "dist"} {
+		p := filepath.Join(root, dir)
+		if err := os.Mkdir(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s.watchDirs(w, p) // 模拟新建目录事件。
+	}
+	watched := w.WatchList()
+	if len(watched) != 2 {
+		t.Errorf("只应监听项目根目录和 src，实际为 %v", watched)
+	}
+	for _, path := range watched {
+		if path != root && path != filepath.Join(root, "src") {
+			t.Errorf("不应监听 %s", path)
 		}
 	}
 }

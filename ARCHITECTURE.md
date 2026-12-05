@@ -2,7 +2,7 @@
 
 > 一个 100% 纯 Go 编写、可嵌入任意 `net/http` / Gin 路由的前端编译器与 SSR 运行时库（配极薄 CLI），单仓库同进程搞定 SPA、SSR、SSG 与 Islands 孤岛架构。对标并替代 Vite + Astro，完全摒弃 Node.js。
 >
-> **状态：v0.1.8 已实现并验证**（v0.1.7 已发布；v0.1.8 新增 dev canonical URL、CSS `@import` 边界、开发态 SSR 热换、`RenderPage` / HTML 外壳 API，以及生产引擎的 `Page` 外壳字段与 `SetRenderer`）。最后更新：2026-11-23。
+> **状态：v0.1.9 已实现并验证**（v0.1.8 已发布；v0.1.9 新增 `wf release` 发布构建、`go run .` 自动开发模式与 release 暂存目录监听隔离）。最后更新：2026-12-05。
 > 验证环境：Go 1.27.0 / windows-amd64，全部 `CGO_ENABLED=0`。
 > 本文档描述的是**代码里真实存在的实现**，所有体积、字节数均为实测值；与草案不一致之处见 §0。
 
@@ -10,7 +10,7 @@
 
 ## 0. 与设计草案（v0）的差异速览
 
-| 维度 | 草案 v0 | 现状 v0.1.8 |
+| 维度 | 草案 v0 | 现状 v0.1.9 |
 | --- | --- | --- |
 | 包结构 | 单包 `pkg` | **按需付费**（`webfront` / `compiler` / `jsruntime` / `dev` / `module` / `adapter` / `cli` / `cmd/wf`，适配器实现单独成包） |
 | JS 引擎 | go-quickjs 双后端 | **单一 goja**（+9.5MB）；完整 ES2023 引擎已从代码移除，仅作文档备选（§5.6） |
@@ -1016,7 +1016,7 @@ go run ./cmd/wf build   ./_examples/basic
 cd _examples/basic && CGO_ENABLED=0 go build -ldflags "-s -w" -o app .
 ```
 
-`//go:embed all:web/dist` 要求产物先于编译存在，所以顺序不能反。用 Makefile 比 `go:generate go run <远程模块>` 稳（后者要求模块在构建图内）。
+`//go:embed all:web/dist` 在包加载时解析，因此前端构建必须先于 `go build`。单前端应用可以用 `go run ./cmd/wf release ./_examples/basic -- -o app`。默认在同一文件系统的临时目录里构建前端，成功后替换 `web/dist`，再执行 Go 构建。多前端应用可以保留上面的分步流程。
 
 ---
 
@@ -1073,7 +1073,7 @@ hydrateRoot(document.getElementById('root')!, <App {...props} />)
 | 9 | 🟢 低 | **未用 `-race` 检测** | `-race` 要求 cgo，与零 CGO 铁律冲突。并发安全靠"池单 VM 单 goroutine"语义保证，已用 4 VM / 500 请求压测零串台。 |
 | 10 | 🟢 低 | **`wf dev` 的 Go 热更是重启进程** | Go 无法热替换机器码，重启窗口（2–3s）内请求会失败。只用于开发；线上靠多副本滚动更新，不依赖它。 |
 | 11 | 🟢 低 | **SSR 错误页的栈指向打包产物** | goja 报的是 `ssr.js:1482:19`，不是 `App.tsx:12`。要精确到源码行，得给 SSR bundle 生成 source map 并做映射（esbuild 能出，尚未接）。生产构建不输出栈，所以不影响线上。 |
-| 12 | 🟢 低 | **开发态错误页依赖 `Config.Dev` / `WF_DEV`** | 直接 `go run .` 起服务时只有干净的 500。`wf dev` 会自动注入 `WF_DEV=1`，这也是推荐用法。 |
+| 12 | 🟢 低 | **开发态错误页依赖 `Config.Dev` / `WF_DEV`** | 普通模式下返回精简的 500。`wf dev` 和启用了 `dev/autodev` 的 `go run .` 会设置 `WF_DEV=1`。 |
 
 ---
 

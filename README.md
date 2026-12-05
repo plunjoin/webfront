@@ -4,7 +4,7 @@
 
 对标 Vite + Astro 的那一套，但跑在你的 Go 进程里：`import "github.com/plunjoin/webfront"`，把前端挂到已有的 `net/http` / Gin / Echo / Chi 路由上。
 
-> **文档对应 v0.1.8（最新发布版）**：`-mode template`、`RenderTemplate*`、`SPAHandler()` 和自动 `Mode` 是 v0.1.2 新增；`@/` 与 `tsconfig` `paths` 别名、子目录 `package.json` 子路径解析是 v0.1.3 新增；v0.1.4 修复别名组件的 tsconfig JSX 设置，以及 `wf dev` 下 CommonJS 包的具名导入；v0.1.5 支持多工程共享 store、`dev.NewDevServer` 的挂载/外置选项与 `/@deps` CSS 子路径；v0.1.6 新增免 build tag 的 `dev.Handler`、独立 `dev/supervise` 与 `public/` 静态目录；v0.1.7 将 dev HMR 升级为协议 v2（模块图边界冒泡、批次/prune、说明符版本化），支持 Vue 组件级热替换、静态资源管线、`adapter` 扩展点与 `BuildProfile`；v0.1.8 新增 dev canonical URL 重定向、CSS `@import` 边界、开发态 SSR 热换、`RenderPage` / HTML 外壳 API，以及生产引擎的 `Page` 外壳字段与 `SetRenderer`。
+> **文档对应 v0.1.9（最新发布版）**：`-mode template`、`RenderTemplate*`、`SPAHandler()` 和自动 `Mode` 是 v0.1.2 新增；`@/` 与 `tsconfig` `paths` 别名、子目录 `package.json` 子路径解析是 v0.1.3 新增；v0.1.4 修复别名组件的 tsconfig JSX 设置，以及 `wf dev` 下 CommonJS 包的具名导入；v0.1.5 支持多工程共享 store、`dev.NewDevServer` 的挂载/外置选项与 `/@deps` CSS 子路径；v0.1.6 新增免 build tag 的 `dev.Handler`、独立 `dev/supervise` 与 `public/` 静态目录；v0.1.7 将 dev HMR 升级为协议 v2（模块图边界冒泡、批次/prune、说明符版本化），支持 Vue 组件级热替换、静态资源管线、`adapter` 扩展点与 `BuildProfile`；v0.1.8 新增 dev canonical URL 重定向、CSS `@import` 边界、开发态 SSR 热换、`RenderPage` / HTML 外壳 API，以及生产引擎的 `Page` 外壳字段与 `SetRenderer`；v0.1.9 新增 `wf release` 发布构建、`go run .` 自动开发模式与 release 暂存目录监听隔离。
 
 ```go
 // 一行接入：Engine 就是 http.Handler
@@ -37,10 +37,10 @@ mux.Handle("/", engine)
 
 | 形态 | 构建 | 体积 | 适用 |
 | --- | --- | --- | --- |
-| **纯客户端 SPA** | `wf build -mode spa` + `go build .` | **6.89 MB** | 后台、工具型页面——路由和渲染都在浏览器 |
-| **预渲染静态（SSG）** | `wf build` + `go build .` | **6.89 MB** | 内容站、文档、营销页——构建期出 HTML，运行期只发文件 |
-| **动态 SSR** | `wf build` + `go build -tags dynamic .` | **15.62 MB** | 需要按请求查库、按用户渲染的页面 |
-| **开发服务器** | `wf dev`（`go run -tags dev .` 只有前端 HMR） | 11.36 MB | 本地开发：模块图 + HMR 协议 v2；`wf dev` 额外负责改 `.go` 自动重编译重启 |
+| **纯客户端 SPA** | `wf release -mode spa` | **约 7 MB** | 后台、工具型页面，路由和渲染都在浏览器 |
+| **预渲染静态（SSG）** | `wf release` | **约 7 MB** | 内容站、文档、营销页，构建期出 HTML |
+| **动态 SSR** | `wf release -- -tags dynamic` | **约 16 MB** | 需要按请求查库、按用户渲染的页面 |
+| **开发服务器** | `go run .`（启用 `dev/autodev`）或 `wf dev` | 约 11.4 MB | 前端 HMR。`wf dev` 还会在 `.go` 改动时自动重启 |
 
 > 四种形态共用同一个 `main.go`：静态 / SPA 走默认构建，动态 SSR 用 `-tags dynamic`，开发服务器用 `-tags dev`。静态与 SPA 的差别只在 `wf build` 的产物，`main.go` 按 `eng.Mode()` 自动分派。引擎有没有被链进二进制，由你 `import` 哪个包决定。
 >
@@ -51,13 +51,13 @@ mux.Handle("/", engine)
 ## 安装
 
 ```bash
-go get github.com/plunjoin/webfront@v0.1.8
+go get github.com/plunjoin/webfront@v0.1.9
 
 # 可选：把 CLI 固定成项目工具（推荐，版本随 go.mod 走，无需全局安装）
 go get -tool github.com/plunjoin/webfront/cmd/wf
 
 # 或者装成全局命令
-go install github.com/plunjoin/webfront/cmd/wf@v0.1.8
+go install github.com/plunjoin/webfront/cmd/wf@v0.1.9
 ```
 
 在 Go 代码中引用：
@@ -355,8 +355,8 @@ r.Handle("/*", eng)
 | 方式 | 之后怎么调用 | 适用 |
 | --- | --- | --- |
 | `go get -tool github.com/plunjoin/webfront/cmd/wf` | `go tool wf build` | **推荐**：版本固定在 `go.mod`，不碰 PATH（Go 1.24+） |
-| `go install github.com/plunjoin/webfront/cmd/wf@v0.1.8` | `wf build` | 想要全局命令（`GOBIN` 需在 PATH） |
-| `go run github.com/plunjoin/webfront/cmd/wf@v0.1.8` | 直接跑 | 一次性使用，不登记任何东西 |
+| `go install github.com/plunjoin/webfront/cmd/wf@v0.1.9` | `wf build` | 想要全局命令（`GOBIN` 需在 PATH） |
+| `go run github.com/plunjoin/webfront/cmd/wf@v0.1.9` | 直接跑 | 一次性使用，不登记任何东西 |
 
 > 只 `go get github.com/plunjoin/webfront` 是不够的：Go 只把**被 import 的包**的依赖记进
 > `go.sum`，而 CLI 依赖的 esbuild / goja 你并没有 import，裸 `go run .../cmd/wf` 会报
@@ -366,7 +366,10 @@ r.Handle("/*", eng)
 wf install [rootDir]
 wf build   [rootDir]        # 可选：-modules -split -prerender -base -out -mode（ssr|spa|template） -no-public
 wf dev     [appDir]         # 可选：-tags -run -watch -ldflags
+wf release [flags] [appDir] [-- go build 参数...]
 ```
+
+`wf release` 适用于应用目录下只有一个 `web/` 的布局。它按需安装依赖，在前端构建成功后替换 `web/dist`，再运行 `go build`。前端参数放在应用目录之前，`-tags`、`-ldflags`、`-o` 等 Go 参数放在 `--` 之后。默认布局不要传 `-out`；只有应用自己嵌入自定义目录时才用它，`release` 不会同步 `web/dist`。裸 `go build` 只会嵌入已经存在的产物，因为 Go 在加载包时就会解析 `//go:embed`，且没有自动执行前端命令的构建钩子。多前端布局见 [部署指南](docs/GUIDE.md#7-部署)。
 
 **日常不用传任何参数**，两个自动探测：
 
@@ -691,7 +694,7 @@ export async function render(url: string, props: Record<string, any>) {
 | `lang="stylus"` / `lang="pug"` 无对应预处理器 | 这两类 SFC 编译不过 | 先手动编译成 css / html，或换 scss、less |
 | `wf dev` 的 Go 热更是"重启进程" | 重启窗口（2–3s）内请求会失败 | 只用于开发；线上靠多副本滚动更新 |
 | 错误页里的栈指向打包产物 | SSR 报错显示 `ssr.js:1482:19`，不是 `App.tsx:12` | 生产构建不输出栈；需要精确行号时用 `wf build` 的报错（esbuild 有 code frame） |
-| 开发态错误页只在 `Config.Dev` / `WF_DEV` 下出现 | 直接 `go run .` 起服务时看不到可视化错误 | `wf dev` 会自动注入 `WF_DEV=1` |
+| 开发态错误页只在 `Config.Dev` / `WF_DEV` 下出现 | 普通模式下看不到可视化错误 | `wf dev` 和启用了 `dev/autodev` 的 `go run .` 会设置 `WF_DEV=1` |
 | HMR 的 `accept(deps, cb)` 仅保守支持 | 只声明依赖级 accept 的模块会整页刷新 | 用 self-accept（不传 deps），或等后续切片的粒度化支持 |
 | CSS 的 `@import` / `url()` 不参与 HMR 版本化 | 注入 `<style>` 的相对 URL 按文档解析，改 CSS 依赖可能读到旧资源 | CSS 自身仍 self-accept 整体重编译；依赖版本化留给后续切片 |
 | 自定义 adapter 目前只接管扩展名 / 边界 / kind | 新框架的源码编译仍需内置编译器（当前只有 Vue） | 用 Vue；或后续为 adapter 增加编译钩子 |
@@ -721,31 +724,31 @@ webfront/
 
 ## 跑一遍示例
 
+从仓库根安装一次前端依赖。
+
 ```bash
-# 1) 构建前端产物（依赖目录与 routes.json 都自动探测）
 go run ./cmd/wf install ./_examples/basic
-go run ./cmd/wf build ./_examples/basic
-
-# 2) 形态任选
-cd _examples/basic
-go run .                       # 静态，7.0MB
-go run -tags dynamic .         # 动态 SSR，15.6MB
-go run -tags dev .             # 开发服务器（改 web/src 即热更）
-
-# 纯 SPA：回仓库根重建 SPA 产物，再 go run .
-# go run ./cmd/wf build -mode spa ./_examples/basic
-
-# 3) 开发模式（推荐）：前端 HMR + 改 .go 自动重启（仓库根执行）
-go run ./cmd/wf dev ./_examples/basic   # 或 cd _examples/basic 后直接 wf dev
 ```
 
-细节见 [`_examples/basic/README.md`](_examples/basic/README.md)。
+进入示例目录启动开发服务器。只需保留 `web/dist/.gitkeep`，修改 `web/src/main.tsx` 即可在浏览器看到热更新。
+
+```bash
+cd _examples/basic && go run .
+```
+
+发布时从仓库根执行，`release` 会重建前端并生成 `_examples/basic/app.exe`。
+
+```bash
+go run ./cmd/wf release ./_examples/basic -- -ldflags "-s -w" -o app.exe
+```
+
+接线、构建标签和各形态的完整命令见 [basic 示例](_examples/basic/README.md)。
 
 ---
 
 ## 状态
 
-v0.1.8 已发布；以下均已端到端验证（Go 1.27 / windows-amd64，`CGO_ENABLED=0`）：
+v0.1.9 已发布；以下均已端到端验证（Go 1.27 / windows-amd64，`CGO_ENABLED=0`）：
 
 - 三种构建组合（默认 / `dynamic` / `dev`）`go build` + `go vet` 全通过
 - 静态 / 动态两种生产构建的依赖图里，esbuild / fsnotify / 任意 Web 框架计数为 **0**
@@ -754,6 +757,14 @@ v0.1.8 已发布；以下均已端到端验证（Go 1.27 / windows-amd64，`CGO_
 - Vue 嵌套组件模板热替换保留 setup 状态、脚本改动重建实例、无边界模块整页刷新（Chromium 实测）
 - HMR 协议 v2 的边界/批次/prune/未知消息用例由 Go + goja 测试覆盖，生产产物零 HMR 符号
 - canonical URL / CSS `@import` / 开发态 SSR / HTML 外壳均有 Go 测试覆盖，示例工程的默认 / `dynamic` / `dev` 三种构建全部通过
+- `wf release` 的按需安装、失败保留旧产物、暂存目录替换、自定义 `-out` 嵌入与 dev tag 拒绝均有 Go 测试覆盖
+- `dev/autodev` 的 `go run` 识别、重启参数转发、普通构建不接管与防递归均有单测或端到端测试覆盖
+
+### v0.1.9 相对 v0.1.8
+
+- **发布构建**：新增 `wf release [flags] [appDir] [-- go build 参数...]`。有 `package-lock.json` 且依赖目录为空时自动安装依赖，先把前端构建到 `web/.wf-release-*` 暂存目录，成功后才替换 `web/dist`（保留 `.gitkeep`），最后执行 `go build`。前端失败时旧产物与已有二进制不受影响；CLI 参数或 `GOFLAGS` 带 `dev` tag 时直接拒绝
+- **`go run .` 自动开发模式**：新增 `dev/autodev`。应用在 `main` 包里空导入后，普通 `go run .` 会在进程早期识别启动方式，并以 `-tags dev` 重新运行本地包，自动获得 DevServer 与前端 HMR；只保留 `dist/.gitkeep` 即可首次编译。`WF_AUTODEV=0` 可关闭
+- **发布暂存目录隔离**：`dev` 与 `dev/supervise` 的文件监听跳过 `.wf-release-*`，避免 Windows 上监听句柄阻止 release 移动或释放暂存目录
 
 ### v0.1.8 相对 v0.1.7
 

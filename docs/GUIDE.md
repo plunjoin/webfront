@@ -4,7 +4,7 @@
 > 每个方法写不写响应、返回什么状态码、缓存头是什么，见 [API 契约](API.md)。
 > 遇到报错直接跳到 [§10 排错](#10-排错按现象查)。
 
-> **本文对应 v0.1.8**：`-mode template`、`RenderTemplate*`、`SPAHandler()` 和自动 `Mode` 是 v0.1.2 新增；导入别名（`@/` 与 `tsconfig` `paths`）是 v0.1.3 新增；v0.1.4 修复别名组件的 tsconfig JSX 设置，以及 dev 下 CommonJS 包的具名导入；v0.1.5 新增共享 store 的工程级 manifest 与 `dev.NewDevServer` 的挂载/外置选项；v0.1.6 新增免 build tag 的 `dev.Handler` 与 `public/` 静态目录；v0.1.7 将 HMR 升级为模块图驱动的协议 v2，支持 Vue 组件级热替换、静态资源与 `WithAdapters`；v0.1.8 新增开发态 canonical URL 重定向、CSS `@import` 边界、开发态 SSR 热换与 HTML 外壳 API（§6.1、§6.4）。
+> **本文对应 v0.1.9**：`-mode template`、`RenderTemplate*`、`SPAHandler()` 和自动 `Mode` 是 v0.1.2 新增；导入别名（`@/` 与 `tsconfig` `paths`）是 v0.1.3 新增；v0.1.4 修复别名组件的 tsconfig JSX 设置，以及 dev 下 CommonJS 包的具名导入；v0.1.5 新增共享 store 的工程级 manifest 与 `dev.NewDevServer` 的挂载/外置选项；v0.1.6 新增免 build tag 的 `dev.Handler` 与 `public/` 静态目录；v0.1.7 将 HMR 升级为模块图驱动的协议 v2，支持 Vue 组件级热替换、静态资源与 `WithAdapters`；v0.1.8 新增开发态 canonical URL 重定向、CSS `@import` 边界、开发态 SSR 热换与 HTML 外壳 API（§6.1、§6.4）；v0.1.9 新增 `wf release` 发布构建与 `dev/autodev` 的 `go run .` 自动开发模式（§7.1、§6.1）。
 
 ## 先看这个：React/Vue 当 Go 的模板引擎
 
@@ -732,6 +732,18 @@ var distFS embed.FS
 默认构建虽然 import `dev`，但只编译 `Handler` 与选项；生产二进制里仍然没有
 esbuild / fsnotify / websocket。
 
+#### 用 `go run .` 启动开发模式
+
+在应用的 `main` 包里空导入 `dev/autodev`，保留原来的 `dev.Handler` 接线：
+
+```go
+import _ "github.com/plunjoin/webfront/dev/autodev"
+```
+
+首次使用时执行 `go tool wf install` 安装前端依赖。之后在应用目录执行 `go run .`，开发服务器直接转译源码并提供前端 HMR。应用若使用 `//go:embed all:dist`，请提交 `dist/.gitkeep`，供首次编译匹配。生成的前端文件可以全部缺席。
+
+`autodev` 根据 Go 临时目录或构建缓存的路径布局识别 `go run`，再以 `-tags dev` 运行本地应用。不依赖自动识别的开发命令是 `go run -tags dev .`。`WF_AUTODEV=0` 会禁用接管，`wf dev` 则额外监听 Go 源码并重启进程。
+
 #### 开发态 SSR 与自定义外壳
 
 纯 SPA 前端用 `dev.Handler` 就够了；如果生产是动态 SSR，开发态也可以跑同一份
@@ -883,13 +895,15 @@ func (s *Server) Handler() http.Handler {
 
 ### 7.1 构建顺序不能反
 
-`//go:embed` 在编译期展开，所以必须是：
+在含 `web/` 和 `main` 包的应用目录，用 `wf release` 完成发布构建。
 
-```
-wf install → wf build → go build
+```bash
+go tool wf release -- -trimpath -ldflags "-s -w" -o app
 ```
 
-`go build` 在前端产物生成之前执行，就会遇到 `no matching files found`。
+如果有 `web/package-lock.json` 且依赖目录为空，`release` 会先安装依赖。前端构建成功后，它用新产物替换 `web/dist`，保留 `.gitkeep`，再运行 `go build`。静态文件放在 `web/public`，随前端产物一起发布。用 `-out` 时，输出位置相对调用目录，由调用方管理整个目录；应用必须嵌入这个自定义目录，默认 `web/dist` 布局不要传 `-out`。Go 的 `-o` 则相对应用目录。
+
+Go 在加载包时解析 `//go:embed`，且没有自动前置构建钩子。多前端或自定义构建可以分别执行 `wf install`、`wf build`，最后执行 `go build`。
 
 ### 7.2 多阶段 Dockerfile
 

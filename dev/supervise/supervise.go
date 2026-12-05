@@ -285,7 +285,7 @@ func (s *supervisor) watchDirs(w *fsnotify.Watcher, root string) {
 		if !entry.IsDir() {
 			return nil
 		}
-		if p != root && ignoredDir(entry.Name()) {
+		if p != s.opt.WatchDir && ignoredDir(entry.Name()) {
 			return filepath.SkipDir
 		}
 		if err := w.Add(p); err != nil {
@@ -301,7 +301,7 @@ func ignoredDir(name string) bool {
 	case "node_modules", "wf_modules", "dist", ".git", ".store", "vendor":
 		return true
 	}
-	return false
+	return strings.HasPrefix(name, ".wf-release-")
 }
 
 // isGoChange 判断这个文件变更是否需要重新编译。

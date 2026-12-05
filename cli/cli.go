@@ -42,10 +42,12 @@ usage:
   wf install [flags] [rootDir]
   wf build   [flags] [rootDir]
   wf dev     [flags] [appDir]
+  wf release [flags] [appDir] [-- go build 参数...]
 
-日常只需要这两条（在含 web/ 的项目根目录执行）：
+在含 web/ 的应用目录执行：
   go tool wf install    # 依赖目录自动探测：wf_modules → node_modules
-  go tool wf build      # 有 web/routes.json 就自动预渲染
+  go tool wf dev        # 前端 HMR + Go 重启
+  go tool wf release    # 构建前端并打进生产二进制
 
 可选参数（都有默认值，通常不用写）：
   -modules auto   -split=true   -prerender auto   -base /   -out <web>/dist   -mode ssr
@@ -56,6 +58,11 @@ usage:
 dev: 构建并运行 appDir 里的 main 包，Go 源码变更时自动重新编译、重启进程；
      浏览器在进程重启后自动整页重载。前端（web/src）的热更由应用内挂载的
      dev.DevServer 负责，改 tsx/vue/css 不会重启 Go 进程。
+
+release: 根据 package-lock.json 按需安装依赖，构建前端，成功后更新 web/dist，
+     再执行 go build。适用于 <appDir>/web 布局，Go 参数放在 -- 之后：
+       wf release ./app -- -tags dynamic -ldflags "-s -w" -o app
+     默认更新 web/dist；只有应用使用自定义 embed 路径时才传 -out。
 
 在第三方项目里使用（无需安装，版本随 go.mod 走）：
   go get -tool github.com/plunjoin/webfront/cmd/wf
@@ -74,6 +81,12 @@ func Run(args []string) int {
 		return 1
 	}
 	cmd := args[0]
+	// release 的 go build 参数写在 -- 之后。必须在 flag 解析之前切开：flag 包只会在
+	// 遇到第一个非选项之前吞掉 --，`wf release ./app -- -o x` 里的 -- 会被当成位置参数。
+	var goArgs []string
+	if cmd == "release" {
+		args, goArgs = splitGoArgs(args)
+	}
 	// ContinueOnError 而不是 ExitOnError：本函数可能跑在别人的进程里，
 	// 一个写错的选项不应该把宿主进程直接带走。
 	fs := flag.NewFlagSet("wf "+cmd, flag.ContinueOnError)
@@ -109,7 +122,29 @@ func Run(args []string) int {
 		root = fs.Arg(0)
 	}
 
+	// release 不使用 wf dev 的选项。静默忽略的话，`wf release -tags dynamic` 会
+	// 构建出一个没带 tag 的二进制，却看不出任何异常。
+	if cmd == "release" {
+		var bad []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "tags", "run", "watch", "ldflags":
+				bad = append(bad, "-"+f.Name)
+			}
+		})
+		if len(bad) > 0 {
+			fmt.Fprintf(os.Stderr, "✗ release 不接受 %s（它们是 wf dev 的选项）\n", strings.Join(bad, " "))
+			fmt.Fprintln(os.Stderr, "  go build 的参数请写在 -- 之后，例如：wf release -- -tags dynamic -ldflags \"-s -w\" -o app")
+			return 2
+		}
+	}
+
 	switch cmd {
+	case "release":
+		return runRelease(root, frontendOpts{
+			modules: *modules, split: *split, prerender: *prerender, base: *base,
+			out: *out, mode: *mode, noPublic: *noPublic,
+		}, goArgs)
 	case "build":
 		return runBuild(root, *modules, *split, *prerender, *base, *out, *mode, *noPublic)
 	case "install":
@@ -165,15 +200,7 @@ func runBuild(root, modulesFlag string, split bool, prerenderFlag, base, out, mo
 			return 1
 		}
 	}
-	distDir := filepath.Join(webDir, "dist")
-	if out != "" {
-		distDir = out
-		if !filepath.IsAbs(distDir) {
-			if cwd, err := os.Getwd(); err == nil {
-				distDir = filepath.Join(cwd, out)
-			}
-		}
-	}
+	distDir := resolveDistDir(webDir, out)
 	if err := os.MkdirAll(distDir, 0o755); err != nil {
 		fmt.Println("✗ mkdir:", err)
 		return 1
@@ -372,6 +399,21 @@ func runBuild(root, modulesFlag string, split bool, prerenderFlag, base, out, mo
 	}
 	fmt.Println("🎁 产物已就绪，可被 //go:embed 打进单文件二进制（见 _examples/basic）")
 	return 0
+}
+
+// resolveDistDir 决定产物目录：默认 <webDir>/dist；-out 的相对路径以当前工作目录为准
+// （不是 webDir，见 GUIDE §7.2）。wf build 与 wf release 必须算出同一个目录。
+func resolveDistDir(webDir, out string) string {
+	if out == "" {
+		return filepath.Join(webDir, "dist")
+	}
+	if filepath.IsAbs(out) {
+		return out
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		return filepath.Join(cwd, out)
+	}
+	return out
 }
 
 // copyPublicToDist 把 <web>/public 复制进产物目录（Vite 的 publicDir 约定）。
