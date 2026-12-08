@@ -499,7 +499,7 @@ func TestDevServeTSXUsesTSConfigJSX(t *testing.T) {
 // HMR 广播与 import map 必须用同一套 URL 映射：src/ → /src/，其余项目内文件 → /@fs/。
 func TestDevURLMapping(t *testing.T) {
 	root := t.TempDir()
-	ds := &DevServer{root: root}
+	ds := &DevServer{root: root, aliasRoot: root}
 	cases := []struct {
 		rel  string
 		want string

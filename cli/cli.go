@@ -41,12 +41,14 @@ func usage() {
 usage:
   wf install [flags] [rootDir]
   wf build   [flags] [rootDir]
+  wf sync    [rootDir]
   wf dev     [flags] [appDir]
   wf release [flags] [appDir] [-- go build 参数...]
 
 在含 web/ 的应用目录执行：
   go tool wf install    # 依赖目录自动探测：wf_modules → node_modules
   go tool wf dev        # 前端 HMR + Go 重启
+  go tool wf sync       # 按 wf.config.json 创建 embed 占位目录
   go tool wf release    # 构建前端并打进生产二进制
 
 可选参数（都有默认值，通常不用写）：
@@ -63,10 +65,24 @@ release: 根据 package-lock.json 按需安装依赖，构建前端，成功后�
      再执行 go build。适用于 <appDir>/web 布局，Go 参数放在 -- 之后：
        wf release ./app -- -tags dynamic -ldflags "-s -w" -o app
      默认更新 web/dist；只有应用使用自定义 embed 路径时才传 -out。
+     项目根有 wf.config.json 时按配置构建多个前端，并在 go build 时通过
+     -overlay 临时注入 embed 声明，仓库里不需要 embed.go；
+     此时命令行 -mode / -out 不再适用。
 
 在第三方项目里使用（无需安装，版本随 go.mod 走）：
   go get -tool github.com/plunjoin/webfront/cmd/wf
   go tool wf build
+`)
+}
+
+func syncUsage() {
+	fmt.Print(`wf sync — 同步 wf.config.json 的 embed 占位目录
+
+usage:
+  wf sync [rootDir]
+
+只读取项目根的 wf.config.json，为每个 frontend 的 embed 目录创建缺失目录和
+.gitkeep；不安装依赖、不构建前端。rootDir 省略时使用当前目录。
 `)
 }
 
@@ -81,6 +97,10 @@ func Run(args []string) int {
 		return 1
 	}
 	cmd := args[0]
+	if cmd == "sync" && len(args) > 1 && (args[1] == "-h" || args[1] == "--help") {
+		syncUsage()
+		return 0
+	}
 	// release 的 go build 参数写在 -- 之后。必须在 flag 解析之前切开：flag 包只会在
 	// 遇到第一个非选项之前吞掉 --，`wf release ./app -- -o x` 里的 -- 会被当成位置参数。
 	var goArgs []string
@@ -124,6 +144,15 @@ func Run(args []string) int {
 
 	// release 不使用 wf dev 的选项。静默忽略的话，`wf release -tags dynamic` 会
 	// 构建出一个没带 tag 的二进制，却看不出任何异常。
+	// sync 只读取 wf.config.json，不接受任何构建选项。
+	if cmd == "sync" {
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "-") {
+				fmt.Fprintf(os.Stderr, "✗ sync 不接受构建选项 %q\n", a)
+				return 2
+			}
+		}
+	}
 	if cmd == "release" {
 		var bad []string
 		fs.Visit(func(f *flag.Flag) {
@@ -146,7 +175,40 @@ func Run(args []string) int {
 			out: *out, mode: *mode, noPublic: *noPublic,
 		}, goArgs)
 	case "build":
+		cfg, hasConfig, err := loadProjectConfig(root)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "✗", err)
+			return 2
+		}
+		if hasConfig {
+			if *out != "" || *mode != "ssr" || *prerender != "auto" || *base != "/" || !*split || *noPublic {
+				fmt.Fprintln(os.Stderr, "✗ wf.config.json 项目由配置决定构建选项；请移除命令行 -out / -mode / -prerender / -base / -split / -no-public")
+				return 2
+			}
+			if err := ensureOverlayPatterns(root, cfg); err != nil {
+				fmt.Fprintln(os.Stderr, "✗ 准备 embed 占位:", err)
+				return 1
+			}
+			_, code := buildProject(root, cfg, *modules)
+			return code
+		}
 		return runBuild(root, *modules, *split, *prerender, *base, *out, *mode, *noPublic)
+	case "sync":
+		cfg, hasConfig, err := loadProjectConfig(root)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "✗", err)
+			return 2
+		}
+		if !hasConfig {
+			fmt.Fprintln(os.Stderr, "✗ 当前目录没有 wf.config.json")
+			return 1
+		}
+		if err := ensureOverlayPatterns(root, cfg); err != nil {
+			fmt.Fprintln(os.Stderr, "✗ 准备 embed 占位:", err)
+			return 1
+		}
+		fmt.Println("✅ embed 占位已按 wf.config.json 同步")
+		return 0
 	case "install":
 		// 纯 Go lockfile 驱动安装器：读 package-lock.json 物化版本化 store（零 Node）。
 		// 与 build 一致：rootDir 指"包含 web/ 的目录"，也可直接指向 web 目录。

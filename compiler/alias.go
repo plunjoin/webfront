@@ -98,7 +98,21 @@ func ResolveAlias(aliases []Alias, spec string) (string, bool) {
 // 同时让 build 与 dev 使用完全相同的映射表。解析不到具体文件时返回空结果，
 // 交回 esbuild 默认解析（错误信息里仍会保留原始 specifier）。
 func AliasPlugin(rootDir string) api.Plugin {
+	return aliasPlugin(rootDir, "")
+}
+
+// AliasPluginWithAliasRoot 允许 tsconfig paths 解析到 aliasRoot 内的共享目录。
+// 多前端的 "../shared/*" 对 SSR esbuild 来说在项目根外，但不应该被拒绝。
+func AliasPluginWithAliasRoot(rootDir, aliasRoot string) api.Plugin {
+	return aliasPlugin(rootDir, aliasRoot)
+}
+
+func aliasPlugin(rootDir, aliasRoot string) api.Plugin {
 	aliases := LoadAliases(rootDir)
+	base := rootDir
+	if aliasRoot != "" {
+		base = aliasRoot
+	}
 	return api.Plugin{
 		Name: "webfront-alias",
 		Setup: func(b api.PluginBuild) {
@@ -110,7 +124,7 @@ func AliasPlugin(rootDir string) api.Plugin {
 					return api.OnResolveResult{}, nil
 				}
 				target, ok := ResolveAlias(aliases, p)
-				if !ok {
+				if !ok || !aliasTargetAllowed(base, target) {
 					return api.OnResolveResult{}, nil
 				}
 				if resolved := ResolveSourceFile(target); resolved != "" {
@@ -122,9 +136,26 @@ func AliasPlugin(rootDir string) api.Plugin {
 	}
 }
 
+// aliasTargetAllowed 判断别名目标是否落在允许的服务根内。
+func aliasTargetAllowed(base, target string) bool {
+	abs, err := filepath.Abs(base)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(abs, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
+}
+
 // buildPlugins 是所有业务构建共用的插件顺序：别名 → store → Vue SFC。
 func buildPlugins(rootDir, modulesDir string) []api.Plugin {
-	plugins := []api.Plugin{AliasPlugin(rootDir)}
+	return buildPluginsWithAliasRoot(rootDir, modulesDir, "")
+}
+
+func buildPluginsWithAliasRoot(rootDir, modulesDir, aliasRoot string) []api.Plugin {
+	plugins := []api.Plugin{AliasPluginWithAliasRoot(rootDir, aliasRoot)}
 	plugins = append(plugins, storePlugins(rootDir, modulesDir)...)
 	plugins = append(plugins, VuePlugin(rootDir, modulesDir))
 	return plugins

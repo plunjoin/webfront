@@ -4,7 +4,7 @@
 > 每个方法写不写响应、返回什么状态码、缓存头是什么，见 [API 契约](API.md)。
 > 遇到报错直接跳到 [§10 排错](#10-排错按现象查)。
 
-> **本文对应 v0.1.9**：`-mode template`、`RenderTemplate*`、`SPAHandler()` 和自动 `Mode` 是 v0.1.2 新增；导入别名（`@/` 与 `tsconfig` `paths`）是 v0.1.3 新增；v0.1.4 修复别名组件的 tsconfig JSX 设置，以及 dev 下 CommonJS 包的具名导入；v0.1.5 新增共享 store 的工程级 manifest 与 `dev.NewDevServer` 的挂载/外置选项；v0.1.6 新增免 build tag 的 `dev.Handler` 与 `public/` 静态目录；v0.1.7 将 HMR 升级为模块图驱动的协议 v2，支持 Vue 组件级热替换、静态资源与 `WithAdapters`；v0.1.8 新增开发态 canonical URL 重定向、CSS `@import` 边界、开发态 SSR 热换与 HTML 外壳 API（§6.1、§6.4）；v0.1.9 新增 `wf release` 发布构建与 `dev/autodev` 的 `go run .` 自动开发模式（§7.1、§6.1）。
+> **本文对应 v0.1.10**：`-mode template`、`RenderTemplate*`、`SPAHandler()` 和自动 `Mode` 是 v0.1.2 新增；导入别名（`@/` 与 `tsconfig` `paths`）是 v0.1.3 新增；v0.1.4 修复别名组件的 tsconfig JSX 设置，以及 dev 下 CommonJS 包的具名导入；v0.1.5 新增共享 store 的工程级 manifest 与 `dev.NewDevServer` 的挂载/外置选项；v0.1.6 新增免 build tag 的 `dev.Handler` 与 `public/` 静态目录；v0.1.7 将 HMR 升级为模块图驱动的协议 v2，支持 Vue 组件级热替换、静态资源与 `WithAdapters`；v0.1.8 新增开发态 canonical URL 重定向、CSS `@import` 边界、开发态 SSR 热换与 HTML 外壳 API（§6.1、§6.4）；v0.1.9 新增 `wf release` 发布构建与 `dev/autodev` 的 `go run .` 自动开发模式（§7.1、§6.1）；v0.1.10 新增 `wf.config.json` 多前端配置（§7.2）、临时 `-overlay` 注入 embed 与 `webassets` 桥接、`wf sync`、共享别名根（`dev.WithAliasRoot` / `compiler.BuildProfile.AliasRoot`）与 `go run .` 按 lockfile 自动安装依赖。
 
 ## 先看这个：React/Vue 当 Go 的模板引擎
 
@@ -740,9 +740,9 @@ esbuild / fsnotify / websocket。
 import _ "github.com/plunjoin/webfront/dev/autodev"
 ```
 
-首次使用时执行 `go tool wf install` 安装前端依赖。之后在应用目录执行 `go run .`，开发服务器直接转译源码并提供前端 HMR。应用若使用 `//go:embed all:dist`，请提交 `dist/.gitkeep`，供首次编译匹配。生成的前端文件可以全部缺席。
+在应用目录执行 `go run .` 即可：若 `web/package-lock.json` 存在而 `wf_modules` / `node_modules` 缺少可用依赖，`autodev` 会先自动安装，再启动开发服务器并直接转译源码、提供前端 HMR。已有依赖不会重复安装，安装失败会停止启动而不是退回生产形态。应用若使用 `//go:embed all:dist`，请提交 `dist/.gitkeep`，供首次编译匹配。生成的前端文件可以全部缺席。
 
-`autodev` 根据 Go 临时目录或构建缓存的路径布局识别 `go run`，再以 `-tags dev` 运行本地应用。不依赖自动识别的开发命令是 `go run -tags dev .`。`WF_AUTODEV=0` 会禁用接管，`wf dev` 则额外监听 Go 源码并重启进程。
+`autodev` 根据 Go 临时目录或构建缓存的路径布局识别 `go run`，再以 `-tags dev` 运行本地应用。不依赖自动识别的开发命令是 `go run -tags dev .`。`WF_AUTODEV=0` 会禁用整个接管，`WF_AUTODEV_DEPS=0` 只关闭依赖自动安装；`wf dev` 则额外监听 Go 源码并重启进程。
 
 #### 开发态 SSR 与自定义外壳
 
@@ -905,7 +905,62 @@ go tool wf release -- -trimpath -ldflags "-s -w" -o app
 
 Go 在加载包时解析 `//go:embed`，且没有自动前置构建钩子。多前端或自定义构建可以分别执行 `wf install`、`wf build`，最后执行 `go build`。
 
-### 7.2 多阶段 Dockerfile
+### 7.2 `wf.config.json`：一个配置管好多个前端
+
+多前端项目可以在项目根放一份 `wf.config.json`，把前端列表、各自构建参数和 embed 声明交给 webfront：
+
+```json
+{
+  "frontends": [
+    {
+      "dir": "web/portal",
+      "mode": "ssr",
+      "modules": "wf_modules",
+      "embed": { "var": "PortalFS" }
+    },
+    {
+      "dir": "web/admin",
+      "mode": "spa",
+      "base": "/admin",
+      "modules": "wf_modules",
+      "embed": { "var": "AdminFS" }
+    }
+  ]
+}
+```
+
+`dir` 是前端源码目录（相对项目根）；`out` 省略时取 `<dir>/dist`，`mode` 省略时取 `ssr`，`base` / `split` / `noPublic` 的语义与 `wf build` 同名参数一致。`modules` 省略时自动探测 `wf_modules` / `node_modules`。
+
+`embed.var` 省略时按产物目录名推导（例如 `portal/dist` → `PortalFS`）；`embed.patterns` 省略时自动使用产物目录，显式配置时相对项目根。`patterns` 目前只接受一个项目内目录：不支持 glob、文件路径或项目根 `.`；多个目录请拆成多个 frontend，或直接嵌入共同父目录（此时该父目录就是产物根）。旧配置里的 `embed.package` / `embed.file` 仍可解析，但不再写回源码树。
+
+`go tool wf build` 按配置构建全部前端；`go tool wf release` 接着执行一次 `go build`，并通过 Go 的 `-overlay` 临时注入 embed 声明和硬链接产物。配置模式下由配置决定 `-mode` / `-out` 等前端选项，命令行不需要（也不要）重复传。
+
+`go tool wf sync` 只读取 `wf.config.json`，为声明了 `embed` 的前端创建缺失的 embed 目录和空 `.gitkeep`（`patterns` 省略时取该前端的产物目录）。它不安装依赖、不构建前端、不生成 overlay，适合首次 clone 或 CI 单独准备占位；没有配置时退出 1，配置解析 / 校验失败时退出 2。
+
+应用侧只需保留一个不含 `//go:embed` 的桥接包 `<root>/webassets/webassets.go`，并让 main 包引用它：
+
+```go
+// <root>/webassets/webassets.go
+package webassets
+
+// 这里不写 //go:embed。wf release 会通过 -overlay 把生成的
+// overlay_assets.go 注入同一个包，并在 init 中注册 embed.FS。
+```
+
+```go
+import (
+    _ "example.com/app/webassets"
+
+    webfrontassets "github.com/plunjoin/webfront/webassets"
+)
+
+portalDist, err := webfrontassets.Open("web/portal/dist")
+adminDist, err := webfrontassets.Open("web/admin/dist")
+```
+
+这样 `go run .` / 普通 `go build` 不要求 dist 存在；只有 `go tool wf release .` 会把前端构建结果与临时 overlay 一起打进生产二进制。源码树里不需要提交 `embed.go` 或 `embed_generated.go`。
+
+### 7.3 多阶段 Dockerfile
 
 ```dockerfile
 FROM golang:1.27-bookworm AS build
@@ -944,7 +999,7 @@ ENTRYPOINT ["/app"]
 - 使用 `-out` 时注意：它的相对路径是**当前工作目录**，不是 `webDir`。能不用就不用，默认 `<webDir>/dist` 最省心。
 - `-tags dynamic` 是**示例工程的约定**（`engine_dynamic.go` 上的 build tag），不是 webfront 的内置开关。你的应用如果用别的方式决定是否 import `jsruntime`，按自己的构建组织即可；要点是生产二进制只 import 需要的包。
 
-### 7.3 纯 SPA / 预渲染的体积
+### 7.4 纯 SPA / 预渲染的体积
 
 | 构建 | 链接的包 | 大致体积 |
 | --- | --- | --- |
@@ -963,7 +1018,7 @@ ENTRYPOINT ["/app"]
 | Vite 里的东西 | webfront 对应 | 说明 |
 | --- | --- | --- |
 | `vite.config.ts` | **没有** | 构建参数走 CLI flags；运行期参数走 `webfront.Config` |
-| `resolve.alias` | **内置 `@/ → src/`，并读取 `tsconfig` paths** | 不需要 `vite.config`：默认 `@/foo` 指向 `<web>/src/foo`；`tsconfig.json` / `jsconfig.json` 的 `compilerOptions.paths`（含 `extends` / `references`）在 `wf build` 与 `wf dev` 都生效。`paths` 支持前缀通配（`"@ui/*"`）与精确键；目标必须在项目目录内，`wf dev` 通过 import map + `/@fs/` 提供 |
+| `resolve.alias` | **内置 `@/ → src/`，并读取 `tsconfig` paths** | 不需要 `vite.config`：默认 `@/foo` 指向 `<web>/src/foo`；`tsconfig.json` / `jsconfig.json` 的 `compilerOptions.paths`（含 `extends` / `references`）在 `wf build` 与 `wf dev` 都生效。`paths` 支持前缀通配（`"@ui/*"`）与精确键；默认目标必须在项目根内，共享父目录可用 `dev.WithAliasRoot` / `compiler.BuildProfile.AliasRoot` 放行，`wf dev` 通过 import map + `/@fs/` 提供 |
 | `define` / `import.meta.env` | 仅 `process.env.NODE_ENV` | 没有 `.env` 注入；运行期配置用 `Props` 或后端注入 |
 | `public/` | **构建复制 + dev 托管** | `wf build` 结束时把 `<web>/public/**` 原样复制进 `dist/`（`-no-public` 关闭；同名文件以 public 为准，`//go:embed` 会一起带上）。`dev.DevServer` 对未命中的路由回退到 `<root>/public/`，`dev.WithPublicDir` 可改目录或关闭 |
 | PostCSS / Tailwind | **没有内置管线** | 先用 Tailwind CLI / PostCSS 生成 `.css`，再当普通 CSS import |
@@ -978,7 +1033,7 @@ ENTRYPOINT ["/app"]
 | 动态 `import()` | 仅有限支持 | 表达式能被静态分析时（如模板字符串 glob）esbuild 会打包匹配文件；完全动态的表达式可能保留到运行期。不要依赖 Vite 的 glob 语义 |
 | TypeScript 类型检查 | **不做** | esbuild 只剥类型；需要时自己跑 `tsc --noEmit` |
 
-`tsconfig.json` 值得保留：IDE 和 `tsc --noEmit` 靠它做类型检查；`paths` 里的别名会被 `wf build` 和 `wf dev` 同时识别（`wf dev` 在启动时读取，改完 `tsconfig` 需重启）。即使没有 tsconfig，`@/` 也默认指向 `src/`，所以从 Vue CLI / Nuxt / 常见 Vite 模板迁过来的 `@/components/Foo` 可以直接用。别名目标必须位于项目目录内；`wf dev` 只从 `src/` 与别名指向的项目内路径读文件。类型检查本身不由 `wf build` 执行，需要单独跑 `tsc --noEmit`。
+`tsconfig.json` 值得保留：IDE 和 `tsc --noEmit` 靠它做类型检查；`paths` 里的别名会被 `wf build` 和 `wf dev` 同时识别（`wf dev` 在启动时读取，改完 `tsconfig` 需重启）。即使没有 tsconfig，`@/` 也默认指向 `src/`，所以从 Vue CLI / Nuxt / 常见 Vite 模板迁过来的 `@/components/Foo` 可以直接用。别名目标默认必须位于项目根内；如果 `paths` 指向 `../shared`，开发态用 `dev.WithAliasRoot("..")` 把边界扩到共同父目录，自定义生产构建用 `compiler.BuildProfile{AliasRoot: ".."}`（`BuildSSRWithOptions` 与 `BuildClient*WithOptions` 都接受该字段）；CLI `wf build` 目前没有 aliasRoot 参数，需要自定义构建脚本调用这些接口。边界外仍拒绝。`wf dev` 只从 `src/` 与别名指向的允许路径读文件。类型检查本身不由 `wf build` 执行，需要单独跑 `tsc --noEmit`。
 
 ---
 

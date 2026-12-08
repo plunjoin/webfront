@@ -55,14 +55,51 @@ func newPlan() (p *plan, why string) {
 	if bi.Main.Version != "(devel)" {
 		return nil, "自动接管仅支持本地模块中的 `go run .`；请切换到应用目录"
 	}
-	if wd, err := os.Getwd(); err != nil || !inModule(wd) {
+	wd, err := os.Getwd()
+	if err != nil || !inModule(wd) {
 		return nil, "当前目录不在 Go 模块内，包 " + pkg + " 无法从这里解析；请 cd 进模块再 go run，或直接用 `go run -tags dev`"
 	}
 	goBin := findGo()
 	if goBin == "" {
 		return nil, "找不到 go 命令，无法重建 dev 版本；请改用 `go run -tags dev .`"
 	}
+	// 依赖缺失时先装好，再把 dev 构建需要的 -tags dev 交给子进程。
+	// DevServer 启动时就会读取 manifest 建立 import map，所以安装必须发生在重建之前。
+	if depsEnabled(os.Getenv(depsEnv)) && depsMissing(webDirForDeps(wd)) {
+		if err := installDeps(goBin, wd); err != nil {
+			fmt.Fprintln(os.Stderr, "[wf autodev] 自动安装依赖失败；请手动执行 `go run ./cmd/wf install`，或设置 WF_AUTODEV_DEPS=0 后重试:", err)
+			os.Exit(1)
+		}
+	}
 	return &plan{goBin: goBin, args: devArgs(pkg, bi.Settings, os.Args[1:])}, ""
+}
+
+// installDeps 在独立进程里用 lockfile 物化依赖。安装器不能 import 进本包：
+// 那会把 esbuild / goja 链进每个默认构建的应用。
+func installDeps(goBin, wd string) error {
+	web := webDirForDeps(wd)
+	if web == "" {
+		return nil
+	}
+	pkg := installerPkg()
+	if pkg == "" {
+		return fmt.Errorf("无法确定 webfront 模块路径；请用 `go run ./cmd/wf install` 手动安装")
+	}
+	modules := "wf_modules"
+	for _, name := range []string{"wf_modules", "node_modules"} {
+		if _, err := os.Stat(filepath.Join(web, name, ".store", "manifest.json")); err == nil {
+			modules = name
+			break
+		}
+	}
+	fmt.Fprintf(os.Stderr, "[wf autodev] 检测到前端依赖缺失，按 package-lock.json 安装到 %s\n", modules)
+	cmd := exec.Command(goBin, "run", pkg+"/dev/autodev/installcmd", web, modules)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "[wf autodev] 前端依赖已就绪")
+	return nil
 }
 
 // findGo 先走 PATH（GOTOOLCHAIN 切换版本时 PATH 上的 go 会自己转交给对应工具链），

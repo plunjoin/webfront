@@ -81,6 +81,7 @@ func (d *DevServer) rebuildSSR(notify bool) {
 	// __VUE_OPTIONS_API__ 等特性开关只有构建期注入，缺了 dev runtime
 	// 会在 initFeatureFlags 里发警告（甚至 ReferenceError）。
 	profile.Define = buildDefine(d.rootDeps, d.userDefine)
+	profile.AliasRoot = d.aliasRoot
 	bundle, err := compiler.BuildSSRWithOptions(d.root, d.ssrEntry, d.modulesDir, profile)
 	if err == nil {
 		var next SSRRenderer

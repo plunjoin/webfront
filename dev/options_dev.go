@@ -8,6 +8,8 @@ package dev
 // config 搬到 DevServer 上，并放 esbuild 相关的插件。
 
 import (
+	"path/filepath"
+
 	"github.com/evanw/esbuild/pkg/api"
 
 	"github.com/plunjoin/webfront/adapter"
@@ -19,6 +21,9 @@ import (
 func (d *DevServer) applyConfig(c *config) {
 	d.basePath = c.basePath
 	d.modulesDir = c.modulesDir
+	if c.aliasRoot != "" {
+		d.aliasRoot = absPath(d.root, c.aliasRoot)
+	}
 	d.publicDir = c.publicDir
 	d.publicSet = c.publicSet
 	d.userDefine = c.define
@@ -39,6 +44,13 @@ func (d *DevServer) applyConfig(c *config) {
 // url 给 dev server 自己的路径加挂载前缀。
 func (d *DevServer) url(p string) string {
 	return d.basePath + p
+}
+
+func absPath(base, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(base, filepath.FromSlash(p))
 }
 
 // externalPlugin 把命中列表的裸导入标记为 external，交给浏览器的 import map

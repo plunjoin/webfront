@@ -117,6 +117,11 @@ type DevServer struct {
 	// 不传的话 `jsx: react-jsx` 会退化成 React.createElement。
 	tsconfigRaw string
 
+	// aliasRoot 是 @fs/ 与 import map 共享的服务根。默认等于 root；多前端
+	// 共享 ../shared 这类目录时，可显式指到上层目录。Outside this root
+	// paths are still rejected, so dev server cannot read arbitrary files.
+	aliasRoot string
+
 	// 导入别名（默认 @/ → src/，外加 tsconfig paths）。dev 期不做模块解析，
 	// 所以把它们写进 index.html 的 import map，交给浏览器完成解析。
 	// 启动时读取一次，之后只读；改 tsconfig 需要重启 dev server。
@@ -243,6 +248,7 @@ func NewDevServer(root string, opts ...Option) (*DevServer, error) {
 
 	d := &DevServer{
 		root:      abs,
+		aliasRoot: abs,
 		watcher:   w,
 		clients:   map[*wsClient]struct{}{},
 		depsCache: map[string][]byte{},
@@ -368,6 +374,10 @@ func NewDevServer(root string, opts ...Option) (*DevServer, error) {
 	// fsnotify 不递归：必须把 src 下每一层子目录都加进监听，
 	// 否则改 src/components/Foo.vue 这种文件时 HMR 完全收不到事件。
 	d.watchDirs(abs)
+	if d.aliasRoot != abs {
+		d.watchDirs(d.aliasRoot, abs)
+		fmt.Printf("[HMR] watching %s (shared alias root, recursive)\n", d.aliasRoot)
+	}
 	fmt.Printf("[HMR] watching %s (recursive)\n", abs)
 	d.wg.Add(1)
 	go func() {
@@ -400,14 +410,23 @@ func detectDevEntry(root string) string {
 	return "/src/main.tsx"
 }
 
-// watchDirs 递归监听目录；跳过依赖/产物目录。
-func (d *DevServer) watchDirs(root string) {
+// watchDirs 递归监听目录；跳过依赖/产物目录。skipUnder 用于父目录
+// aliasRoot 的第二遍扫描：root 已经完整监听过，里面所有子目录再交给
+// aliasRoot 会收到重复事件。
+func (d *DevServer) watchDirs(root string, skipUnder ...string) {
+	skip := ""
+	if len(skipUnder) > 0 {
+		skip = skipUnder[0]
+	}
 	_ = filepath.WalkDir(root, func(p string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if !entry.IsDir() {
 			return nil
+		}
+		if skip != "" && p != skip && (p == d.root || relUnder(skip, p)) {
+			return filepath.SkipDir
 		}
 		if p != d.root && ignoredDir(entry.Name()) {
 			return filepath.SkipDir
@@ -417,6 +436,14 @@ func (d *DevServer) watchDirs(root string) {
 		}
 		return nil
 	})
+}
+
+func relUnder(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 func ignoredDir(name string) bool {
@@ -457,7 +484,7 @@ func (d *DevServer) watch() {
 func (d *DevServer) handleWatchEvent(ev fsnotify.Event) {
 	switch {
 	case ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0:
-		id, ok := module.CanonicalID(d.root, ev.Name)
+		id, ok := d.canonicalID(ev.Name)
 		if !ok {
 			return
 		}
@@ -496,8 +523,8 @@ func (d *DevServer) handleWatchEvent(ev fsnotify.Event) {
 	if !ok {
 		return
 	}
-	id, ok := module.CanonicalID(d.root, ev.Name)
-	if !ok {
+	id, ok := d.canonicalID(ev.Name)
+	if !ok || id == "" {
 		return
 	}
 	d.queueChange(id, url)
@@ -653,8 +680,15 @@ func (d *DevServer) flushChanges() {
 // 不再决定最终语义（Windows 原子保存的 Remove/Create 顺序并不可靠）。
 func (d *DevServer) reconcileFlush(changes []pendingChange, prunes []pendingPrune) ([]pendingChange, []pendingPrune) {
 	exists := func(id string) bool {
-		fi, err := os.Stat(filepath.Join(d.root, filepath.FromSlash(id)))
-		return err == nil && !fi.IsDir()
+		if fi, err := os.Stat(filepath.Join(d.root, filepath.FromSlash(id))); err == nil && !fi.IsDir() {
+			return true
+		}
+		if d.aliasRoot != d.root {
+			if fi, err := os.Stat(filepath.Join(d.aliasRoot, filepath.FromSlash(id))); err == nil && !fi.IsDir() {
+				return true
+			}
+		}
+		return false
 	}
 	changeByKey := make(map[string]pendingChange, len(changes)+len(prunes))
 	pruneByKey := make(map[string]pendingPrune, len(changes)+len(prunes))
@@ -945,7 +979,11 @@ func (d *DevServer) servePublic(w http.ResponseWriter, r *http.Request) bool {
 	if _, ok := relWithin(d.publicDir, full); !ok {
 		return false
 	}
-	fi, err := os.Stat(full)
+	real, ok := realWithin(d.publicDir, full)
+	if !ok {
+		return false
+	}
+	fi, err := os.Stat(real)
 	if err != nil {
 		return false
 	}
@@ -962,7 +1000,11 @@ func (d *DevServer) servePublic(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		full = filepath.Join(full, "index.html")
-		if fi, err = os.Stat(full); err != nil || fi.IsDir() {
+		real, ok = realWithin(d.publicDir, full)
+		if !ok {
+			return false
+		}
+		if fi, err = os.Stat(real); err != nil || fi.IsDir() {
 			return false
 		}
 	}
@@ -971,7 +1013,7 @@ func (d *DevServer) servePublic(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// dev 态让浏览器每次回源校验；ServeFile 带 Last-Modified，文件没改就是 304。
 	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeFile(w, r, full)
+	http.ServeFile(w, r, real)
 	return true
 }
 
@@ -1151,6 +1193,13 @@ func cssModuleJS(css, id, ownerURL, clientURL string, hmr bool, depImports ...st
 // 前缀别名（"@/"）保持尾斜杠；精确别名若是目录也补尾斜杠。
 // 目标不在项目内时 ok=false —— dev server 不允许读出项目根目录。
 func (d *DevServer) aliasImport(a compiler.Alias) (key, url string, ok bool) {
+	// 目标是已有文件/目录时还要经过真实路径校验，防止别名本身指向项目外；
+	// 尚未创建的目标保留词法映射，等文件出现后请求会再次走 serveURL 的检查。
+	if _, err := os.Lstat(a.Target); err == nil {
+		if _, ok := d.realWithinRoots(a.Target); !ok {
+			return "", "", false
+		}
+	}
 	u, ok := d.devURL(a.Target)
 	if !ok {
 		return "", "", false
@@ -1184,6 +1233,12 @@ func (d *DevServer) devURL(p string) (string, bool) {
 		}
 		return d.url("/@fs/" + filepath.ToSlash(rel)), true
 	}
+	if rel, ok := relWithin(d.aliasRoot, abs); ok {
+		if rel == "." {
+			return d.url("/@fs/"), true
+		}
+		return d.url("/@fs/" + filepath.ToSlash(rel)), true
+	}
 	return "", false
 }
 
@@ -1199,14 +1254,94 @@ func relWithin(base, p string) (string, bool) {
 	return rel, true
 }
 
+// realWithin 在解析符号链接后判断 p 是否仍在 base 内，并返回真实路径。
+// 仅做 filepath.Rel 只能挡住 ../，挡不住项目内指向外部的链接。
+func realWithin(base, p string) (string, bool) {
+	baseReal, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", false
+	}
+	pReal, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", false
+	}
+	if _, ok := relWithin(baseReal, pReal); !ok {
+		return "", false
+	}
+	return pReal, true
+}
+
+func (d *DevServer) serveRoots() []string {
+	roots := []string{d.root}
+	if d.aliasRoot != "" && d.aliasRoot != d.root {
+		roots = append(roots, d.aliasRoot)
+	}
+	return roots
+}
+
+// realWithinRoots 把项目根与显式 aliasRoot 都视为允许的读取边界。
+func (d *DevServer) realWithinRoots(p string) (string, bool) {
+	for _, base := range d.serveRoots() {
+		if rel, ok := realWithin(base, p); ok {
+			return rel, true
+		}
+	}
+	return "", false
+}
+
+// resolveUnderRoots 先用项目根、再用 aliasRoot 查找一个 URL 相对路径，
+// 同时应用无扩展名补全和真实路径边界校验。
+func (d *DevServer) resolveUnderRoots(rel string) (base, resolved string, ok bool) {
+	for _, root := range d.serveRoots() {
+		cand := filepath.Join(root, filepath.FromSlash(rel))
+		if _, ok := relWithin(root, cand); !ok {
+			continue
+		}
+		resolved := compiler.ResolveSourceFile(cand)
+		if resolved == "" {
+			continue
+		}
+		if _, ok := d.realWithinRoots(resolved); !ok {
+			continue
+		}
+		return root, resolved, true
+	}
+	return d.root, "", false
+}
+
+// canonicalID 先按项目根生成模块 ID（保持 /src、/@fs/src 语义），
+// 项目外的共享文件再按 aliasRoot 生成 ID。
+func (d *DevServer) canonicalID(full string) (string, bool) {
+	if id, ok := module.CanonicalID(d.root, full); ok {
+		return id, true
+	}
+	if d.aliasRoot != d.root {
+		return module.CanonicalID(d.aliasRoot, full)
+	}
+	return "", false
+}
+
 // serveSrc 按需单文件转译 /src/ 下的文件。
 func (d *DevServer) serveSrc(w http.ResponseWriter, r *http.Request) {
 	d.serveURL(w, r, "/src/", filepath.Join(d.root, "src"))
 }
 
-// serveFS 服务别名指向的项目内文件（/@fs/<相对项目根的路径>）。
+// serveFS 服务 /@fs/<路径>。
+//
+// 项目根优先：/src/... 与 /@fs/src/... 必须指向同一批文件。共享目录
+// （例如 web/shared）不在项目根内时，再从 aliasRoot 解析；aliasRoot 默认
+// 等于项目根，因此没有配置时行为不变。
 func (d *DevServer) serveFS(w http.ResponseWriter, r *http.Request) {
-	d.serveURL(w, r, "/@fs/", d.root)
+	rel := strings.TrimPrefix(path.Clean("/"+strings.TrimPrefix(r.URL.Path, "/@fs/")), "/")
+	if rel == "" {
+		http.Error(w, "bad path: "+rel, http.StatusBadRequest)
+		return
+	}
+	base := d.root
+	if resolvedBase, _, ok := d.resolveUnderRoots(rel); ok {
+		base = resolvedBase
+	}
+	d.serveURL(w, r, "/@fs/", base)
 }
 
 // serveURL 按需编译单个模块：读源码 → esbuild.Build（全部依赖外置）
@@ -1232,7 +1367,7 @@ func (d *DevServer) serveURL(w http.ResponseWriter, r *http.Request, urlPrefix, 
 		// "Failed to fetch dynamically imported module"，看不出是哪个文件。
 		body := "模块不存在：" + r.URL.Path + "\n\nwf dev 服务 " +
 			filepath.ToSlash(filepath.Join(d.root, "src")) + " 以及别名指向的项目内文件。"
-		id, _ := module.CanonicalID(d.root, full)
+		id, _ := d.canonicalID(full)
 		d.markFailed(id, true)
 		d.recordError(r.URL.Path, body)
 		http.Error(w, body, http.StatusNotFound)
@@ -1250,12 +1385,14 @@ func (d *DevServer) serveURL(w http.ResponseWriter, r *http.Request, urlPrefix, 
 	rel = filepath.ToSlash(full)
 	if r2, relErr := filepath.Rel(d.root, full); relErr == nil {
 		rel = filepath.ToSlash(r2)
+	} else if r2, relErr := filepath.Rel(d.aliasRoot, full); relErr == nil {
+		rel = filepath.ToSlash(r2)
 	}
 	srcURL, _ := d.devURL(full)
 	if srcURL == "" {
 		srcURL = r.URL.Path
 	}
-	id, _ := module.CanonicalID(d.root, full)
+	id, _ := d.canonicalID(full)
 	ext := strings.ToLower(filepath.Ext(full))
 	switch ext {
 	case ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs":
@@ -1360,7 +1497,7 @@ func (d *DevServer) buildModule(full, sourcefile, contents, ownerURL string, loa
 	// canonical ID"。用它给说明符补 ?t：否则边界重新执行时会请求原来
 	// 的裸 URL，浏览器直接命中旧模块缓存，删除永远无法暴露成 import 错误。
 	prevTargets := map[string]string{}
-	if importerID, ok := module.CanonicalID(d.root, full); ok {
+	if importerID, ok := d.canonicalID(full); ok {
 		if node, ok := d.graph.Node(importerID); ok {
 			for _, prev := range node.Imports {
 				if prev.Resolved != "" && !prev.External {
@@ -1452,7 +1589,12 @@ func (d *DevServer) resolveImport(importerDir, spec string, kind api.ResolveKind
 	case strings.HasPrefix(raw, "."):
 		cand = filepath.Join(importerDir, filepath.FromSlash(raw))
 	case strings.HasPrefix(raw, "/@fs/"):
-		cand = filepath.Join(d.root, filepath.FromSlash(strings.TrimPrefix(raw, "/@fs/")))
+		rel := strings.TrimPrefix(raw, "/@fs/")
+		if _, resolved, ok := d.resolveUnderRoots(rel); ok {
+			cand = resolved
+		} else {
+			cand = filepath.Join(d.root, filepath.FromSlash(rel))
+		}
 	case strings.HasPrefix(raw, "/src/"):
 		cand = filepath.Join(d.root, "src", filepath.FromSlash(strings.TrimPrefix(raw, "/src/")))
 	case strings.HasPrefix(raw, "/"):
@@ -1479,7 +1621,16 @@ func (d *DevServer) resolveImport(importerDir, spec string, kind api.ResolveKind
 		// 本地文件但暂时解析不到：保留边，Resolved 为空，importer 不会因此断开。
 		return imp
 	}
+	if _, ok := d.realWithinRoots(resolved); !ok {
+		imp.External = true
+		return imp
+	}
+	// 图节点 ID 始终相对项目根；aliasRoot 下的共享文件用 aliasRoot 相对 ID，
+	// 它们的 dev URL 仍由 devURL 映射成 /@fs/<aliasRoot 相对路径>。
 	id, ok := module.CanonicalID(d.root, resolved)
+	if !ok && d.aliasRoot != d.root {
+		id, ok = module.CanonicalID(d.aliasRoot, resolved)
+	}
 	if !ok {
 		// 项目外的文件 dev server 不提供，按 external 处理（构建期仍会打包）。
 		imp.External = true
@@ -1518,7 +1669,7 @@ func (d *DevServer) recordModule(full string, kind module.Kind, code []byte, imp
 	if d.graph == nil {
 		return
 	}
-	id, ok := module.CanonicalID(d.root, full)
+	id, ok := d.canonicalID(full)
 	if !ok {
 		return
 	}
@@ -1546,7 +1697,7 @@ func isAssetExt(ext string) bool { return compiler.IsAssetExt(ext) }
 // serveAssetModule 把静态资源包成 JS 模块：import logo from './logo.svg'
 // 得到默认导出 /@wf/asset/src/logo.svg；?raw 返回文件文本，?url 与默认一致。
 func (d *DevServer) serveAssetModule(w http.ResponseWriter, r *http.Request, full string, src []byte) {
-	id, ok := module.CanonicalID(d.root, full)
+	id, ok := d.canonicalID(full)
 	if !ok {
 		http.Error(w, "asset outside project", http.StatusBadRequest)
 		return
@@ -1570,13 +1721,22 @@ func (d *DevServer) serveAssetModule(w http.ResponseWriter, r *http.Request, ful
 func (d *DevServer) serveAsset(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/@wf/asset/")
 	rel = strings.TrimPrefix(path.Clean("/"+rel), "/")
-	full := filepath.Join(d.root, filepath.FromSlash(rel))
-	if _, ok := relWithin(d.root, full); !ok {
-		http.Error(w, "bad asset path: "+rel, http.StatusBadRequest)
-		return
+	var full string
+	for _, base := range d.serveRoots() {
+		cand := filepath.Join(base, filepath.FromSlash(rel))
+		if _, ok := relWithin(base, cand); !ok {
+			continue
+		}
+		real, ok := d.realWithinRoots(cand)
+		if !ok {
+			continue
+		}
+		if fi, err := os.Stat(real); err == nil && fi.Mode().IsRegular() {
+			full = real
+			break
+		}
 	}
-	fi, err := os.Stat(full)
-	if err != nil || fi.IsDir() || !fi.Mode().IsRegular() {
+	if full == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -1632,7 +1792,11 @@ func (d *DevServer) readSrc(full string) ([]byte, string, error) {
 	if p == "" {
 		return nil, full, os.ErrNotExist
 	}
-	b, err := os.ReadFile(p)
+	real, ok := d.realWithinRoots(p)
+	if !ok {
+		return nil, p, os.ErrNotExist
+	}
+	b, err := os.ReadFile(real)
 	if err != nil {
 		return nil, p, err
 	}

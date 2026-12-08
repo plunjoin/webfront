@@ -2,7 +2,7 @@
 
 > 一个 100% 纯 Go 编写、可嵌入任意 `net/http` / Gin 路由的前端编译器与 SSR 运行时库（配极薄 CLI），单仓库同进程搞定 SPA、SSR、SSG 与 Islands 孤岛架构。对标并替代 Vite + Astro，完全摒弃 Node.js。
 >
-> **状态：v0.1.9 已实现并验证**（v0.1.8 已发布；v0.1.9 新增 `wf release` 发布构建、`go run .` 自动开发模式与 release 暂存目录监听隔离）。最后更新：2026-12-05。
+> **状态：v0.1.10 已实现并验证**（v0.1.9 已发布；v0.1.10 新增 `wf.config.json` 多前端构建、`wf build` / `wf release` 配置模式、临时 `-overlay` 注入 embed 与 `webassets` 桥接、`wf sync`、共享别名根，以及 `go run .` 按 lockfile 自动安装依赖）。最后更新：2026-12-09。
 > 验证环境：Go 1.27.0 / windows-amd64，全部 `CGO_ENABLED=0`。
 > 本文档描述的是**代码里真实存在的实现**，所有体积、字节数均为实测值；与草案不一致之处见 §0。
 
@@ -10,7 +10,7 @@
 
 ## 0. 与设计草案（v0）的差异速览
 
-| 维度 | 草案 v0 | 现状 v0.1.9 |
+| 维度 | 草案 v0 | 现状 v0.1.10 |
 | --- | --- | --- |
 | 包结构 | 单包 `pkg` | **按需付费**（`webfront` / `compiler` / `jsruntime` / `dev` / `module` / `adapter` / `cli` / `cmd/wf`，适配器实现单独成包） |
 | JS 引擎 | go-quickjs 双后端 | **单一 goja**（+9.5MB）；完整 ES2023 引擎已从代码移除，仅作文档备选（§5.6） |
@@ -999,8 +999,9 @@ wf dev     [appDir]         # 可选：-tags -run -watch -ldflags
 | 静态 | `go build .` | `engine_static.go`（`!dynamic`），不 import jsruntime |
 | 动态 | `go build -tags dynamic .` | `engine_dynamic.go` + `jsruntime/goja.go` |
 | 开发 | `wf dev`（或 `go run -tags dev .`） | `dev` 包的 `//go:build dev` 文件；`dev.Handler` 在无 tag 构建里返回 fallback，生产二进制无 esbuild / fsnotify / websocket |
+| `go run .` 自动开发 | 空导入 `dev/autodev` | 默认构建的小型启动器识别 `go run`，缺依赖时按 lockfile 安装，再以 `-tags dev` 重启；安装器走独立 `installcmd` 子进程 |
 
-三种组合均已 `go build` + `go vet` 通过。
+三种组合均已 `go build` + `go vet` 通过。自动安装链路也经过裁剪：`dev/autodev` 只依赖标准库，`installer` / `installcmd` 不会被默认生产二进制链接，因此 esbuild / goja 不进入发布产物。
 
 依赖图干净度实测（`go list -deps | grep -c "gin-gonic|evanw/esbuild|fsnotify"`）：静态 / 动态两种生产构建**均为 0**。
 
@@ -1017,6 +1018,8 @@ cd _examples/basic && CGO_ENABLED=0 go build -ldflags "-s -w" -o app .
 ```
 
 `//go:embed all:web/dist` 在包加载时解析，因此前端构建必须先于 `go build`。单前端应用可以用 `go run ./cmd/wf release ./_examples/basic -- -o app`。默认在同一文件系统的临时目录里构建前端，成功后替换 `web/dist`，再执行 Go 构建。多前端应用可以保留上面的分步流程。
+
+开发时空导入 `dev/autodev` 后，`go run .` 会在接管前检查 `web/package-lock.json`：缺少 `wf_modules` / `node_modules` 时，通过 `go run <module>/dev/autodev/installcmd` 按 lockfile 安装；`WF_AUTODEV_DEPS=0` 只关闭这一步，`WF_AUTODEV=0` 则关闭整个自动开发模式。
 
 ---
 

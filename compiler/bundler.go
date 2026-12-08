@@ -99,7 +99,7 @@ func BuildSSRWithOptions(rootDir, entry, modulesDir string, profile BuildProfile
 		Outdir:        "wf-ssr",
 		TsconfigRaw:   tsconfigRaw(abs),
 		NodePaths:     modulesNodePaths(rootDir, modulesDir),
-		Plugins:       buildPlugins(rootDir, modulesDir),
+		Plugins:       buildPluginsWithAliasRoot(rootDir, modulesDir, p.AliasRoot),
 		Define:        p.Define,
 		// SSR 产物跑在我们的 JS 引擎里，不是浏览器：统一降级到 ES2017，
 		// 让 async generator / 逻辑赋值等新语法由 esbuild 编译掉，
@@ -192,7 +192,7 @@ func BuildClientFilesWithOptions(rootDir, entry, outfile, modulesDir string, pro
 		AssetNames:        "[name]-[hash]",
 		TsconfigRaw:       tsconfigRaw(abs),
 		NodePaths:         modulesNodePaths(rootDir, modulesDir),
-		Plugins:           buildPlugins(rootDir, modulesDir),
+		Plugins:           buildPluginsWithAliasRoot(rootDir, modulesDir, p.AliasRoot),
 		Define:            p.Define,
 		Target:            p.Target,
 		Sourcemap:         p.sourceMap(),
@@ -256,7 +256,7 @@ func BuildClientSplitWithOptions(rootDir, entry, outDir, modulesDir string, prof
 	// 写进虚拟入口反而会因不在 manifest.Root 里而解析失败。
 	vendor = filterRootDeps(abs, modulesDir, vendor)
 
-	plugins := buildPlugins(rootDir, modulesDir)
+	plugins := buildPluginsWithAliasRoot(rootDir, modulesDir, p.AliasRoot)
 	plugins = append(plugins, virtualVendorPlugin(abs, vendor))
 
 	res := api.Build(api.BuildOptions{
@@ -364,7 +364,7 @@ func clientUsedPackages(abs, entry, modulesDir string, p BuildProfile) []string 
 		Outdir:          "wf-probe",
 		TsconfigRaw:     tsconfigRaw(abs),
 		NodePaths:       modulesNodePaths(abs, modulesDir),
-		Plugins:         buildPlugins(abs, modulesDir),
+		Plugins:         buildPluginsWithAliasRoot(abs, modulesDir, p.AliasRoot),
 		Define:          p.Define,
 		Target:          p.Target,
 		Loader:          p.loaderMap(false),

@@ -19,11 +19,27 @@ const envName = "WF_AUTODEV"
 
 // enabled 解释开关的值；未设置（空串）视为开启。
 func enabled(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
+	switch lowerTrim(v) {
 	case "0", "off", "false", "no", "disable", "disabled":
 		return false
 	}
 	return true
+}
+
+func lowerTrim(v string) string {
+	return strings.ToLower(strings.TrimSpace(v))
+}
+
+// containsTag 同时接受 Go 的新逗号分隔写法与旧的空格分隔写法。
+func containsTag(value, tag string) bool {
+	for _, t := range strings.FieldsFunc(value, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	}) {
+		if t == tag {
+			return true
+		}
+	}
+	return false
 }
 
 // underGoRun 判断 exe 是不是 `go run` 产出并执行的可执行文件。
@@ -107,16 +123,9 @@ func devArgs(pkg string, settings []debug.BuildSetting, argv []string) []string 
 			}
 		}
 	}
-	hasDev := false
-	for _, t := range tags {
-		if t == "dev" {
-			hasDev = true
-		}
-	}
-	if !hasDev {
+	if !containsTag(strings.Join(tags, ","), "dev") {
 		tags = append(tags, "dev")
 	}
-
 	args := []string{"run", "-tags", strings.Join(tags, ",")}
 	args = append(args, flags...)
 	args = append(args, pkg)

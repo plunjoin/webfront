@@ -11,21 +11,21 @@
 
 ## 开发
 
-第一次使用时，在仓库根安装前端依赖。
-
-```bash
-go run ./cmd/wf install ./_examples/basic
-```
-
-在示例目录启动服务。
+首次使用不需要手动安装依赖。在示例目录启动服务，`go run .` 会检查 `web/package-lock.json`：缺少 `wf_modules` / `node_modules` 时自动安装；已有依赖则直接进入开发模式。安装失败会明确退出。
 
 ```bash
 cd _examples/basic && go run .
 ```
 
-打开 <http://localhost:8080>，编辑 `web/src/main.tsx` 的标题并保存。示例通过 `import.meta.hot.accept` 更新标题，浏览器保留当前文档。
+打开 <http://localhost:8080>，编辑 `web/src/main.tsx` 的标题并保存。示例通过 `import.meta.hot.accept` 更新标题，浏览器保留当前文档。服务默认监听 `8080`，可通过 `PORT` 环境变量覆盖。
 
-`main.go` 空导入 `dev/autodev`，它根据 Go 临时目录或缓存的路径布局识别 `go run`，然后以 `-tags dev` 启动 `dev.Handler`。`web/dist/.gitkeep` 为第一次编译提供 embed 占位，生成的前端文件可以全部缺席。`go run -tags dev .` 可直接进入开发模式，即使 `dist/` 整个目录都不存在。`WF_AUTODEV=0` 禁用自动接管。
+`main.go` 空导入 `dev/autodev`，它根据 Go 临时目录或缓存的路径布局识别 `go run`，必要时按 lockfile 安装前端依赖，然后以 `-tags dev` 启动 `dev.Handler`。`web/dist/.gitkeep` 为第一次编译提供 embed 占位，生成的前端文件可以全部缺席。`go run -tags dev .` 可直接进入开发模式，即使 `dist/` 整个目录都不存在。`WF_AUTODEV=0` 禁用整个自动接管，`WF_AUTODEV_DEPS=0` 只禁用依赖自动安装。
+
+如需预先安装依赖，也可以在仓库根执行：
+
+```bash
+go run ./cmd/wf install ./_examples/basic
+```
 
 如需在 `.go` 改动时也自动重启，在仓库根使用以下命令。
 

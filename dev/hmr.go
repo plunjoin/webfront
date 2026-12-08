@@ -139,7 +139,12 @@ func (d *DevServer) versionedSpecifier(spec string, imp module.Import, version i
 	}
 
 	// 别名：解析到文件后换成 dev URL，保留原说明符上的 ?raw / ?url / hash。
-	u, ok := d.devURL(filepath.Join(d.root, filepath.FromSlash(imp.Resolved)))
+	full := filepath.Join(d.root, filepath.FromSlash(imp.Resolved))
+	u, ok := d.devURL(full)
+	if !ok {
+		full = filepath.Join(d.aliasRoot, filepath.FromSlash(imp.Resolved))
+		u, ok = d.devURL(full)
+	}
 	if !ok {
 		return spec
 	}
@@ -373,6 +378,8 @@ func (d *DevServer) addBoundaryUpdate(updates map[string]hmrUpdate, id string, d
 	}
 	if url == "" {
 		if u, ok := d.devURL(filepath.Join(d.root, filepath.FromSlash(id))); ok {
+			url = u
+		} else if u, ok := d.devURL(filepath.Join(d.aliasRoot, filepath.FromSlash(id))); ok {
 			url = u
 		}
 	}

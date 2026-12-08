@@ -1,10 +1,11 @@
 // 示例：单文件生产二进制（内嵌产物，零 Node、零 CGO）。
 //
-// 开发（不需要先构建 dist，改 web/src 即热更）：
+// 开发（不需要先安装依赖或构建 dist，改 web/src 即热更）：
 //
-//	go run ./cmd/wf install ./_examples/basic   → 一次性装依赖（等价 pnpm install）
-//	go run .                                    → 在本目录执行；下面的 autodev 自动进入 dev 模式
-//	wf dev                                      → 同上，且改 .go 自动重编译重启
+//	go run .       → 在本目录执行；autodev 自动按 package-lock.json 补齐缺失依赖，再进入 dev 模式
+//	wf dev         → 同上，且改 .go 自动重编译重启
+//
+// 如需预先安装依赖，仍可执行 go run ./cmd/wf install ./_examples/basic。
 //
 // 发布（在仓库根执行）：
 //
@@ -19,8 +20,8 @@
 //
 // 接线只有两处：
 //   - dev.Handler：普通构建原样返回 fallback，-tags dev 构建由 DevServer 接管；
-//   - 空导入 dev/autodev：go run 起的进程自动改以 -tags dev 重新运行；
-//     首次编译仍需保留 web/dist/.gitkeep；WF_AUTODEV=0 可关闭自动接管。
+//   - 空导入 dev/autodev：go run 起的进程自动补齐前端依赖，再改以 -tags dev 重新运行；
+//     首次编译仍需保留 web/dist/.gitkeep；WF_AUTODEV=0 关闭接管，WF_AUTODEV_DEPS=0 只关闭自动安装。
 //
 // 默认构建不 import jsruntime / compiler，也不会因为 import dev 而带上
 // esbuild / fsnotify / websocket（那些文件都带 //go:build dev）。
@@ -29,6 +30,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"os"
 
 	"github.com/plunjoin/webfront"
 	"github.com/plunjoin/webfront/dev"
@@ -40,8 +42,12 @@ func main() {
 	mux := http.NewServeMux()
 	// dev 构建：./web 的前端由 DevServer 接管；生产构建：fallback 原样返回。
 	mux.Handle("/", dev.Handler("./web", prodHandler))
-	fmt.Println("✅ webfront demo on http://localhost:8080")
-	if err := http.ListenAndServe(":8080", mux); err != nil {
+	addr := ":8080"
+	if port := os.Getenv("PORT"); port != "" {
+		addr = ":" + port
+	}
+	fmt.Println("✅ webfront demo on http://localhost" + addr)
+	if err := http.ListenAndServe(addr, mux); err != nil {
 		panic(err)
 	}
 }

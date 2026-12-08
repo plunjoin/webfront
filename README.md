@@ -4,7 +4,7 @@
 
 对标 Vite + Astro 的那一套，但跑在你的 Go 进程里：`import "github.com/plunjoin/webfront"`，把前端挂到已有的 `net/http` / Gin / Echo / Chi 路由上。
 
-> **文档对应 v0.1.9（最新发布版）**：`-mode template`、`RenderTemplate*`、`SPAHandler()` 和自动 `Mode` 是 v0.1.2 新增；`@/` 与 `tsconfig` `paths` 别名、子目录 `package.json` 子路径解析是 v0.1.3 新增；v0.1.4 修复别名组件的 tsconfig JSX 设置，以及 `wf dev` 下 CommonJS 包的具名导入；v0.1.5 支持多工程共享 store、`dev.NewDevServer` 的挂载/外置选项与 `/@deps` CSS 子路径；v0.1.6 新增免 build tag 的 `dev.Handler`、独立 `dev/supervise` 与 `public/` 静态目录；v0.1.7 将 dev HMR 升级为协议 v2（模块图边界冒泡、批次/prune、说明符版本化），支持 Vue 组件级热替换、静态资源管线、`adapter` 扩展点与 `BuildProfile`；v0.1.8 新增 dev canonical URL 重定向、CSS `@import` 边界、开发态 SSR 热换、`RenderPage` / HTML 外壳 API，以及生产引擎的 `Page` 外壳字段与 `SetRenderer`；v0.1.9 新增 `wf release` 发布构建、`go run .` 自动开发模式与 release 暂存目录监听隔离。
+> **文档对应 v0.1.10（最新发布版）**：`-mode template`、`RenderTemplate*`、`SPAHandler()` 和自动 `Mode` 是 v0.1.2 新增；`@/` 与 `tsconfig` `paths` 别名、子目录 `package.json` 子路径解析是 v0.1.3 新增；v0.1.4 修复别名组件的 tsconfig JSX 设置，以及 `wf dev` 下 CommonJS 包的具名导入；v0.1.5 支持多工程共享 store、`dev.NewDevServer` 的挂载/外置选项与 `/@deps` CSS 子路径；v0.1.6 新增免 build tag 的 `dev.Handler`、独立 `dev/supervise` 与 `public/` 静态目录；v0.1.7 将 dev HMR 升级为协议 v2（模块图边界冒泡、批次/prune、说明符版本化），支持 Vue 组件级热替换、静态资源管线、`adapter` 扩展点与 `BuildProfile`；v0.1.8 新增 dev canonical URL 重定向、CSS `@import` 边界、开发态 SSR 热换、`RenderPage` / HTML 外壳 API，以及生产引擎的 `Page` 外壳字段与 `SetRenderer`；v0.1.9 新增 `wf release` 发布构建、`go run .` 自动开发模式与 release 暂存目录监听隔离；v0.1.10 新增 `wf.config.json` 多前端构建、`wf build` / `wf release` 配置模式、临时 `-overlay` 注入 embed 与 `webassets` 桥接、`wf sync`、共享别名根（`dev.WithAliasRoot` / `compiler.BuildProfile.AliasRoot`），以及 `go run .` 按 lockfile 自动安装依赖和示例 `PORT`。
 
 ```go
 // 一行接入：Engine 就是 http.Handler
@@ -51,13 +51,13 @@ mux.Handle("/", engine)
 ## 安装
 
 ```bash
-go get github.com/plunjoin/webfront@v0.1.9
+go get github.com/plunjoin/webfront@v0.1.10
 
 # 可选：把 CLI 固定成项目工具（推荐，版本随 go.mod 走，无需全局安装）
 go get -tool github.com/plunjoin/webfront/cmd/wf
 
 # 或者装成全局命令
-go install github.com/plunjoin/webfront/cmd/wf@v0.1.9
+go install github.com/plunjoin/webfront/cmd/wf@v0.1.10
 ```
 
 在 Go 代码中引用：
@@ -355,8 +355,8 @@ r.Handle("/*", eng)
 | 方式 | 之后怎么调用 | 适用 |
 | --- | --- | --- |
 | `go get -tool github.com/plunjoin/webfront/cmd/wf` | `go tool wf build` | **推荐**：版本固定在 `go.mod`，不碰 PATH（Go 1.24+） |
-| `go install github.com/plunjoin/webfront/cmd/wf@v0.1.9` | `wf build` | 想要全局命令（`GOBIN` 需在 PATH） |
-| `go run github.com/plunjoin/webfront/cmd/wf@v0.1.9` | 直接跑 | 一次性使用，不登记任何东西 |
+| `go install github.com/plunjoin/webfront/cmd/wf@v0.1.10` | `wf build` | 想要全局命令（`GOBIN` 需在 PATH） |
+| `go run github.com/plunjoin/webfront/cmd/wf@v0.1.10` | 直接跑 | 一次性使用，不登记任何东西 |
 
 > 只 `go get github.com/plunjoin/webfront` 是不够的：Go 只把**被 import 的包**的依赖记进
 > `go.sum`，而 CLI 依赖的 esbuild / goja 你并没有 import，裸 `go run .../cmd/wf` 会报
@@ -367,9 +367,12 @@ wf install [rootDir]
 wf build   [rootDir]        # 可选：-modules -split -prerender -base -out -mode（ssr|spa|template） -no-public
 wf dev     [appDir]         # 可选：-tags -run -watch -ldflags
 wf release [flags] [appDir] [-- go build 参数...]
+wf sync    [rootDir]        # 只按 wf.config.json 创建 embed 占位，不构建
 ```
 
-`wf release` 适用于应用目录下只有一个 `web/` 的布局。它按需安装依赖，在前端构建成功后替换 `web/dist`，再运行 `go build`。前端参数放在应用目录之前，`-tags`、`-ldflags`、`-o` 等 Go 参数放在 `--` 之后。默认布局不要传 `-out`；只有应用自己嵌入自定义目录时才用它，`release` 不会同步 `web/dist`。裸 `go build` 只会嵌入已经存在的产物，因为 Go 在加载包时就会解析 `//go:embed`，且没有自动执行前端命令的构建钩子。多前端布局见 [部署指南](docs/GUIDE.md#7-部署)。
+`wf release` 适用于应用目录下只有一个 `web/` 的布局。它按需安装依赖，在前端构建成功后替换 `web/dist`，再运行 `go build`。前端参数放在应用目录之前，`-tags`、`-ldflags`、`-o` 等 Go 参数放在 `--` 之后。默认布局不要传 `-out`；只有应用自己嵌入自定义目录时才用它，`release` 不会同步 `web/dist`。裸 `go build` 只会嵌入已经存在的产物，因为 Go 在加载包时就会解析 `//go:embed`，且没有自动执行前端命令的构建钩子。
+
+项目根有 `wf.config.json` 时，`wf build` / `wf release` 按配置构建多个前端；配置里声明 `embed` 的 frontend 会由 `wf release` 在 `go build` 上追加临时 `-overlay`，把 `//go:embed` 声明注入应用侧 `webassets` 包，源码树里不留 `embed.go` 或 `embed_generated.go`。`wf sync` 只创建这些 embed 路径的占位目录和 `.gitkeep`，不构建前端。配置示例和多前端布局见 [部署指南](docs/GUIDE.md#72-wfconfigjson一个配置管好多个前端)。
 
 **日常不用传任何参数**，两个自动探测：
 
@@ -402,6 +405,7 @@ wf release [flags] [appDir] [-- go build 参数...]
 | 子命令 | 等价的库 API |
 | --- | --- |
 | `wf install` | `compiler.InstallStore` |
+| `wf build` / `wf release`（配置模式） | 无对应库 API：读取 `wf.config.json`，按需生成临时 `-overlay`，不写源码树 |
 | `wf build`（SSR） | `compiler.BuildSSRWith` |
 | `wf build`（客户端） | `compiler.BuildClientSplit` / `BuildClientFiles`（或 `*WithOptions` 变体） |
 | `wf build -prerender` | `compiler.ReadRoutes` + `PrerenderWithBase` |
@@ -724,13 +728,7 @@ webfront/
 
 ## 跑一遍示例
 
-从仓库根安装一次前端依赖。
-
-```bash
-go run ./cmd/wf install ./_examples/basic
-```
-
-进入示例目录启动开发服务器。只需保留 `web/dist/.gitkeep`，修改 `web/src/main.tsx` 即可在浏览器看到热更新。
+进入示例目录启动开发服务器。`go run .` 会检查 `web/package-lock.json`，缺少依赖时自动按 lockfile 安装；只需保留 `web/dist/.gitkeep`，修改 `web/src/main.tsx` 即可在浏览器看到热更新。`WF_AUTODEV_DEPS=0` 可关闭自动安装。
 
 ```bash
 cd _examples/basic && go run .
@@ -748,7 +746,7 @@ go run ./cmd/wf release ./_examples/basic -- -ldflags "-s -w" -o app.exe
 
 ## 状态
 
-v0.1.9 已发布；以下均已端到端验证（Go 1.27 / windows-amd64，`CGO_ENABLED=0`）：
+v0.1.10 已发布；以下均已端到端验证（Go 1.27 / windows-amd64，`CGO_ENABLED=0`）：
 
 - 三种构建组合（默认 / `dynamic` / `dev`）`go build` + `go vet` 全通过
 - 静态 / 动态两种生产构建的依赖图里，esbuild / fsnotify / 任意 Web 框架计数为 **0**
@@ -759,6 +757,20 @@ v0.1.9 已发布；以下均已端到端验证（Go 1.27 / windows-amd64，`CGO_
 - canonical URL / CSS `@import` / 开发态 SSR / HTML 外壳均有 Go 测试覆盖，示例工程的默认 / `dynamic` / `dev` 三种构建全部通过
 - `wf release` 的按需安装、失败保留旧产物、暂存目录替换、自定义 `-out` 嵌入与 dev tag 拒绝均有 Go 测试覆盖
 - `dev/autodev` 的 `go run` 识别、重启参数转发、普通构建不接管与防递归均有单测或端到端测试覆盖
+- `go run .` 自动按 `package-lock.json` 补齐前端依赖，安装失败立即退出；安装器通过独立子进程执行，默认生产二进制不链接 esbuild / goja
+- `wf.config.json` 的多前端配置解析/校验、embed 收集、临时 overlay 生成与已有 `-overlay` 合并均有 Go 测试覆盖
+- `webassets.Open` 的注册 FS 查找、`dev.WithAliasRoot` 的共享目录 `/@fs/` 服务与越界拒绝、`compiler.BuildProfile.AliasRoot` 的共享别名构建均有 Go 测试覆盖
+- `wf sync` 与配置构建共用 embed 占位逻辑；首次构建缺 `dist` 时创建 `.gitkeep` 由测试覆盖
+
+### v0.1.10 相对 v0.1.9
+
+- **多前端配置**：项目根新增 `wf.config.json`，`frontends[]` 里的每个前端可配置 `dir` / `out` / `mode` / `base` / `modules` / `split` / `noPublic` / `embed`。有配置时 `wf build` 按声明顺序构建全部前端，`wf release` 构建后只执行一次 `go build`；配置模式不接受命令行 `-mode` / `-out` / `-prerender` / `-base` / `-split` / `-no-public`
+- **临时 embed overlay**：`wf release` 对声明了 `embed` 的前端生成临时 `-overlay`，把 `//go:embed` 声明作为虚拟 `webassets/overlay_assets.go` 注入构建；产物经硬链接进入临时目录，构建结束即清理，源码树里不出现 `embed.go` 或 `embed_generated.go`。用户已有的 `-overlay` 会合并，不会被覆盖
+- **`webassets` 桥接**：应用侧保留一个不含 `//go:embed` 的 `<root>/webassets/webassets.go`（内容可以只有 `package webassets`），并让 main 包空导入它；`wf release` 的 overlay 会向同一包注入 `//go:embed` 并注册 `SetFS`。`webassets.Open(name)` 依次查找 release 注册的 `SetFS`、`SetProvider` 兜底、当前工作目录下的 `name` 目录；`name` 统一做 `Clean` 并转 slash。普通 `go build` / `go run .` 不要求 `dist` 存在
+- **`wf sync`**：只读 `wf.config.json`，为声明了 `embed` 的前端创建缺失目录和 `.gitkeep`（`patterns` 省略时取产物目录）；不安装依赖、不构建前端、不生成 overlay，适合首次 clone / CI 单独准备 embed 占位
+- **自动开发依赖安装**：`go run .` 在接管前检查 `web/package-lock.json`，缺少 `wf_modules` / `node_modules` 时按 lockfile 安装，再以 `-tags dev` 重启；安装失败立即退出。`WF_AUTODEV_DEPS=0` 只关闭自动安装，`WF_AUTODEV=0` 仍关闭整个接管
+- **共享别名根**：`dev.WithAliasRoot("..")` 把 `/@fs/` 与 import map 的服务边界扩到共同父目录（`tsconfig` 的 `paths` 目标是 `../shared` 时）；自定义生产构建用 `compiler.BuildProfile{AliasRoot: ".."}` 放行同一目标（CLI `wf build` 暂无该开关）。默认边界仍是项目根，边界外继续拒绝
+- **示例端口**：`_examples/basic` 默认监听 `8080`，可用 `PORT` 环境变量覆盖
 
 ### v0.1.9 相对 v0.1.8
 

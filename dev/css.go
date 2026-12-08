@@ -121,8 +121,11 @@ func (d *DevServer) transformCSS(css, ownerFull string, imports []module.Import)
 // 绝对 URL 同时也保证 HMR 更新路径与模块 URL 完全一致。
 func (d *DevServer) versionedCSSURL(id string) string {
 	full := filepath.Join(d.root, filepath.FromSlash(id))
-
 	u, ok := d.devURL(full)
+	if !ok {
+		full = filepath.Join(d.aliasRoot, filepath.FromSlash(id))
+		u, ok = d.devURL(full)
+	}
 	if !ok {
 		return ""
 	}
@@ -298,12 +301,14 @@ func (d *DevServer) rewriteCSSURLValue(value, baseDir string) (string, bool) {
 	}
 	target = filepath.Clean(target)
 	if _, ok := relWithin(d.root, target); !ok {
-		return value, false
+		if _, ok := relWithin(d.aliasRoot, target); !ok {
+			return value, false
+		}
 	}
 	if fi, err := os.Stat(target); err != nil || fi.IsDir() || !fi.Mode().IsRegular() {
 		return value, false
 	}
-	id, ok := module.CanonicalID(d.root, target)
+	id, ok := d.canonicalID(target)
 	if !ok {
 		return value, false
 	}

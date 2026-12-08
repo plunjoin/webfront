@@ -27,6 +27,7 @@ type Option func(*config)
 type config struct {
 	basePath    string
 	modulesDir  string
+	aliasRoot   string
 	define      map[string]string
 	externals   map[string]bool
 	externalSet bool
@@ -71,6 +72,17 @@ func WithBasePath(p string) Option {
 func WithModulesDir(dir string) Option {
 	return func(c *config) {
 		c.modulesDir = dir
+	}
+}
+
+// WithAliasRoot 扩大 /@fs/ 可服务的目录边界（相对 root 或绝对路径）。
+//
+// 多前端共享 ../shared 这类目录时，把 aliasRoot 指到共同父目录，tsconfig
+// 里指向该目录的别名就能进入 import map 并由 /@fs/ 提供。边界之外的路径
+// 仍会被拒绝，因此不会把 dev server 变成任意文件读取器。
+func WithAliasRoot(dir string) Option {
+	return func(c *config) {
+		c.aliasRoot = dir
 	}
 }
 

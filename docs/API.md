@@ -3,7 +3,7 @@
 > 这篇不介绍“怎么用”，只回答**调用之后到底发生了什么**：谁写响应、状态码是什么、错误返回后还能不能写、缓存头是什么。
 > 面向已经能跑通、但想精确控制行为的人。第一次接入看 [接入指南](GUIDE.md)。
 
-下文按当前源码（v0.1.9）描述。版本差异见 [§10](#10-版本差异)。
+下文按当前源码（v0.1.10）描述。版本差异见 [§10](#10-版本差异)。
 
 ## 1. `New(Config)` 与生命周期
 
@@ -454,6 +454,7 @@ portal := dev.Handler("web/portal", func() http.Handler { return webui.PortalHan
 | --- | --- | --- |
 | `WithBasePath(p)` | 无前缀 | 归一化为 `""` 或 `/admin`；壳 HTML、import map、HMR WebSocket、探活/错误端点与广播 path 全部带前缀。`Handler()` 同时接受带前缀与已 `StripPrefix` 的请求 |
 | `WithModulesDir(dir)` | 自动探测 | 显式目录（相对 root 或绝对路径）优先；默认依次看 `<root>/wf_modules`、`<root>/node_modules` 的 manifest 与可用目录，再逐级向上找 `<parent>/wf_modules`，都没有则 `node_modules` |
+| `WithAliasRoot(dir)` | 项目根 | 扩大 `/@fs/` 与共享别名的可服务边界（相对 root 或绝对路径）。共享目标是 `../shared` 时通常传共同父目录 `..`；默认行为不变，边界外仍拒绝 |
 | `WithExternal(specs...)` | 所有 root 依赖 | 按包名匹配（含子路径）；命中项在 `/@deps` 打包时保持裸导入，由 import map 复用同一份。传空参数关闭自动外置；入口包自身内部的导入不外置 |
 | `WithDefine(map)` | `process.env.NODE_ENV="development"`；Vue 依赖自动补 `__VUE_*__` | 合并进 dev 的所有 esbuild 构建/转译 define，调用方同名项优先 |
 | `WithPublicDir(dir)` | `<root>/public` | 未命中内部路由的请求回退到该目录：文件按 URL 原样返回（`no-cache`，支持 `Last-Modified`/304），目录请求回目录下的 `index.html`，找不到才回 SPA 外壳。相对 root 或绝对路径均可；传空串关闭。根路径永远给 HMR 外壳，`public/index.html` 顶不掉开发入口 |
@@ -463,6 +464,8 @@ portal := dev.Handler("web/portal", func() http.Handler { return webui.PortalHan
 | `WithHTMLShellFile(path)` | 无 | 用磁盘 HTML 文件作骨架（相对 root 或绝对路径）；自动剥离其中指向生产 `client.js` / `client.css` 的标签 |
 
 外置 CJS 依赖里的 `require("react")` 会被改写成顶部静态 `import * as`，不留下浏览器无法执行的 `__require()`。`/@deps/<pkg>/<file>.css`（如 `nprogress/nprogress.css`）返回"导入即注入 `<style>`"的 ESM，而不是当 JS 入口打包。
+
+`compiler.BuildProfile.AliasRoot` 是生产构建的同一开关：`BuildSSRWithOptions` / `BuildClient*WithOptions` 在它非空时允许 `tsconfig` `paths` 目标落在该目录内（共享目录是 `../shared` 时传 `..`）；留空时仍限制在项目根。`dev.WithAliasRoot` 在开发态 SSR 中会把该值传给 `BuildProfile.AliasRoot`。
 
 ### 9.6 `DevServer.RenderPage` 与开发态 SSR
 
@@ -519,7 +522,41 @@ mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 - `SSRStatus()` 返回 `{entry, rendererReady, builds, failed, lastError}`；`builds` 只统计成功次数。`Close()` 会等待后台 goroutine 退出并关闭当前渲染池。
 - `dev/ssr.Factory` 在普通构建返回 nil、`-tags dev` 下返回 `jsruntime.Pool` 工厂；因此 SSR 的引擎链接成本只落在真正调用它的 dev 构建。
 
+### 9.7 `webassets` 契约
+
+`github.com/plunjoin/webfront/webassets` 是应用侧的产物桥接包，默认不要求 `dist` 存在：
+
+```go
+func SetFS(name string, f fs.FS)
+func SetProvider(fn func(string) (fs.FS, bool))
+func Open(name string) (fs.FS, error)
+```
+
+- `SetFS` 注册 release overlay 产出的 `embed.FS`；`wf release` 生成的 `init()` 会直接调用它。`name` 统一 `filepath.Clean` 后转 slash 作为 key。应用侧 `<root>/webassets/webassets.go` 只需让该包存在（可以只有 `package webassets`），并由 main 包空导入，供 overlay 注入。
+- `SetProvider` 注册兜底提供者，适合应用自己桥接多个 `embed.FS`；回调收到的同样是 clean / slash 后的 name。
+- `Open(name)` 按顺序查找：`SetFS` 注册项 → `SetProvider` 返回的 FS → 当前工作目录下的 `name` 目录（`os.DirFS`）。磁盘分支会先 `Stat`，不存在或不是目录返回 error。
+- `wf release` 通过 `go build -overlay` 临时注入应用侧 `webassets/overlay_assets.go`；生成的 `init()` 用 `fs.Sub` 定位产物根，再调用 `webfrontassets.SetFS("<out>", root)`。源码树只保留不含 `//go:embed` 的桥接 `webassets.go`。
+- 普通 `go build` / `go run .` 不读取 overlay，也不要求 `dist`；`Open` 走磁盘分支。生产二进制要内嵌产物，必须使用 `wf release`，或由应用自己维护 `embed`。
+
+### 9.8 `wf sync`
+
+`wf sync [rootDir]` 只服务 `wf.config.json` 的 embed 占位，不接受任何构建选项。
+
+- 没有 `wf.config.json` → 退出 1；配置解析 / 校验失败 → 退出 2。
+- 对每个声明了 `embed` 的 frontend，按 `embed.patterns`（省略时取 `<out>` / `<dir>/dist`）创建缺失目录，并写入空 `.gitkeep`；已存在的 `.gitkeep` 不覆盖。
+- 只读 `wf.config.json`，不安装依赖、不构建前端、不生成 overlay、不修改源码。
+- 成功退出 0，并打印 `✅ embed 占位已按 wf.config.json 同步`。
+
 ## 10. 版本差异
+
+### v0.1.9 → v0.1.10：多前端配置、overlay embed 与共享别名根
+
+- 项目根新增 `wf.config.json`：`frontends[]` 描述多个前端（`dir` / `out` / `mode` / `base` / `modules` / `split` / `noPublic` / `embed`）。`wf build` 按声明顺序构建全部前端；`wf release` 构建后执行一次 `go build`。配置模式拒绝单前端的 `-mode` / `-out` / `-prerender` / `-base` / `-split` / `-no-public`。
+- `wf sync [rootDir]` 只读配置，为 `embed.patterns` 创建缺失目录和 `.gitkeep`；不安装、不构建、不生成 overlay。
+- 配置里的 `embed` 让 `wf release` 生成临时 `-overlay`：虚拟 `webassets/overlay_assets.go` 替换成 `//go:embed` + `fs.Sub` + `SetFS`，产物通过硬链接进入临时目录；源码树不落 embed 文件，用户已有的 `-overlay` 会合并。
+- 新增 `webassets` 包：`SetFS(name, fs)`、`SetProvider(fn)`、`Open(name)`；`Open` 先查注册 FS，再问 provider，最后读当前工作目录的 `name` 目录。`name` 统一 `Clean` 后转 slash。普通 `go build` / `go run .` 不要求 dist。
+- 新增 `dev.WithAliasRoot(dir)` 与 `compiler.BuildProfile.AliasRoot`：默认仍以项目根为别名边界；设置（如 `..`）后允许 `tsconfig` `paths` 目标落在该共同父目录内（如 `../shared`），dev 用 `/@fs/` 服务，生产构建同样放行；边界外仍拒绝。
+- `go run .` 在接管前按 `package-lock.json` 自动安装缺失依赖；`WF_AUTODEV_DEPS=0` 只关闭自动安装，`WF_AUTODEV=0` 关闭整个接管。示例 `_examples/basic` 支持 `PORT` 环境变量。
 
 ### v0.1.8 → v0.1.9：发布构建与 `go run .` 自动开发模式
 

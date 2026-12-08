@@ -17,11 +17,17 @@
 //
 // 并把退出码带回来。dev 构建里这个包是空的，不会递归。
 //
+// 接管前还会检查前端依赖：项目有 web/package-lock.json、却没有可用的 wf_modules
+// 或 node_modules 时，autodev 会按 lockfile 自动安装，再重建 dev 版本。已有依赖不会
+// 重复安装；安装失败会停止启动，不会退回没有 HMR 的生产形态。安装走独立的
+// installcmd 子进程，默认生产二进制不会因此链接安装器 / esbuild / goja。
+//
 // Go 没有公开的启动方式标记。本包根据 Go 临时目录 / 可执行文件缓存的路径布局识别
 // `go run .`，普通部署路径上的二进制走生产形态。若工具链改变布局，可用 `go run -tags dev .`。
 //
 // 开关与限制：
-//   - WF_AUTODEV=0（或 off / false / no）关闭，按生产形态运行；
+//   - WF_AUTODEV=0（或 off / false / no）关闭整个接管，按生产形态运行；
+//   - WF_AUTODEV_DEPS=0（或 off / false / no）只关闭依赖自动安装，HMR 接管不受影响；
 //   - `go run main.go` 这种带文件列表的写法无法定位包路径，不会接管（提示后按生产运行）；
 //   - 只负责前端热更。改 .go 后需要重新运行；要自动重编译重启请用 `wf dev`；
 //   - 默认构建仍会先编译一次（应用若 //go:embed dist，需要 dist 目录存在，提交 .gitkeep

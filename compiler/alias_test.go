@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/evanw/esbuild/pkg/api"
 )
 
 func writeTestFile(t *testing.T, path, body string) {
@@ -181,4 +183,94 @@ func TestBuildSSRUsesTSConfigPaths(t *testing.T) {
 	if !strings.Contains(string(out), "from-tsconfig-paths") {
 		t.Fatalf("产物里没有 tsconfig paths 目标的内容:\n%s", out)
 	}
+}
+
+func TestBuildSSRAliasRootAllowsSharedDir(t *testing.T) {
+	tmp := t.TempDir()
+	portal := filepath.Join(tmp, "portal")
+	writeTestFile(t, filepath.Join(portal, "tsconfig.json"), `{
+  "compilerOptions": { "paths": { "@shared/*": ["../shared/*"] } }
+}`)
+	writeTestFile(t, filepath.Join(tmp, "shared", "util.ts"),
+		`export const util = "from-shared-alias-root";`)
+	writeTestFile(t, filepath.Join(portal, "src", "entry.js"),
+		`import { util } from "@shared/util"; globalThis.__RESULT__ = util;`)
+
+	profile := DevelopmentProfile()
+	profile.AliasRoot = tmp
+	out, err := BuildSSRWithOptions(portal, "src/entry.js", "node_modules", profile)
+	if err != nil {
+		t.Fatalf("build failed: %v", err)
+	}
+	if !strings.Contains(string(out), "from-shared-alias-root") {
+		t.Fatalf("产物里没有共享目录内容:\n%s", out)
+	}
+}
+
+func TestBuildClientAliasRootAllowsSharedDir(t *testing.T) {
+	tmp := t.TempDir()
+	portal := filepath.Join(tmp, "portal")
+	writeTestFile(t, filepath.Join(portal, "tsconfig.json"), `{
+  "references": [{ "path": "./tsconfig.app.json" }]
+}`)
+	writeTestFile(t, filepath.Join(portal, "tsconfig.app.json"), `{
+  "compilerOptions": { "paths": {
+    "@shared/*": ["../shared/*"],
+    "@stored/*": ["../node_modules/.store/stored@1.0.0/*"]
+  } }
+}`)
+	writeTestFile(t, filepath.Join(tmp, "shared", "util.ts"),
+		`export const util = "from-shared-alias-root";`)
+	storeDir := filepath.Join(tmp, "node_modules", ".store")
+	writeTestFile(t, filepath.Join(storeDir, "manifest.json"),
+		`{"root":{"stored":"1.0.0"},"packages":{}}`)
+	writeTestFile(t, filepath.Join(storeDir, "stored@1.0.0", "package.json"),
+		`{"name":"stored","version":"1.0.0","main":"index.js"}`)
+	writeTestFile(t, filepath.Join(storeDir, "stored@1.0.0", "index.js"),
+		`export const stored = "from-store";`)
+	writeTestFile(t, filepath.Join(portal, "src", "entry-client.js"),
+		`import { util } from "@shared/util";
+import { stored } from "@stored/index.js";
+globalThis.__RESULT__ = util + stored;`)
+
+	profile := BuildProfile{AliasRoot: tmp}
+	modulesDir := filepath.Join("..", "node_modules")
+	t.Run("files", func(t *testing.T) {
+		files, err := BuildClientFilesWithOptions(portal, "src/entry-client.js", "dist/assets/client.js", modulesDir, profile)
+		if err != nil {
+			t.Fatalf("BuildClientFilesWithOptions failed: %v", err)
+		}
+		if !outputContains(files, "from-shared-alias-root") {
+			t.Fatalf("客户端产物里没有共享目录内容: %+v", files)
+		}
+	})
+
+	t.Run("split", func(t *testing.T) {
+		files, err := BuildClientSplitWithOptions(portal, "src/entry-client.js", "dist/assets", modulesDir, profile)
+		if err != nil {
+			t.Fatalf("BuildClientSplitWithOptions failed: %v", err)
+		}
+		if !outputContains(files, "from-shared-alias-root") {
+			t.Fatalf("拆分客户端产物里没有共享目录内容: %+v", files)
+		}
+	})
+
+	t.Run("used-packages", func(t *testing.T) {
+		used := clientUsedPackages(portal, "src/entry-client.js", modulesDir, profile)
+		for _, pkg := range used {
+			if pkg == "stored" {
+				return
+			}
+		}
+		t.Fatalf("used-packages 探测没有识别共享别名下的 store 包: %v", used)
+	})
+}
+
+func outputContains(files []api.OutputFile, want string) bool {
+	for _, f := range files {
+		if strings.Contains(string(f.Contents), want) {
+			return true
+		}
+	}
+	return false
 }

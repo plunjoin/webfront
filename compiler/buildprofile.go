@@ -28,6 +28,10 @@ type BuildProfile struct {
 	JSXFactory      string
 	JSXFragment     string
 	JSXImportSource string
+
+	// AliasRoot 允许 tsconfig paths 指向项目外的共享目录（如 ../shared）。
+	// 生产构建留空时仍限制在项目根内。
+	AliasRoot string
 }
 
 // ProductionProfile is the historical build behavior: production defines,

@@ -388,7 +388,8 @@ func TestHMRVersionsDeletedDependencyFromPreviousGraph(t *testing.T) {
 // 说明符版本化的各种形态：相对/绝对只加 query，别名换成带 basePath 的
 // canonical URL，query/hash 保留，npm 裸导入与外部 URL 不动。
 func TestVersionedSpecifierForms(t *testing.T) {
-	ds := &DevServer{root: t.TempDir(), basePath: "/admin"}
+	root := t.TempDir()
+	ds := &DevServer{root: root, aliasRoot: root, basePath: "/admin"}
 	ds.graph = module.NewGraph()
 	cases := []struct {
 		spec     string

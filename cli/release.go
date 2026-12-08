@@ -172,6 +172,14 @@ func runRelease(root string, fo frontendOpts, goArgs []string) int {
 		fmt.Fprintf(os.Stderr, "✗ 未知 -mode %q（可选 ssr / spa / template）\n", fo.mode)
 		return 2
 	}
+	cfg, hasConfig, err := loadProjectConfig(root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "✗", err)
+		return 2
+	}
+	if hasConfig {
+		return runConfiguredRelease(root, cfg, fo, goArgs)
+	}
 	webDir := filepath.Join(root, "web")
 	if st, err := os.Stat(webDir); err != nil || !st.IsDir() {
 		fmt.Fprintf(os.Stderr, "✗ %s 下没有 web/：目录参数应指向含 main 包和 web/ 的应用目录\n", filepath.ToSlash(root))
@@ -243,6 +251,72 @@ func runRelease(root string, fo frontendOpts, goArgs []string) int {
 
 	fmt.Printf("[wf release] go build %s\n", strings.Join(goArgs, " "))
 	cmd := exec.Command(goBin, append([]string{"build"}, goArgs...)...)
+	cmd.Dir = root
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "✗ go build:", err)
+		return 1
+	}
+	fmt.Println("✅ release 完成")
+	return 0
+}
+
+// runConfiguredRelease 是项目根带 wf.config.json 时的发布路径：按配置构建
+// 每个前端、生成 embed glue，最后执行一次 go build。
+func runConfiguredRelease(root string, cfg *ProjectConfig, fo frontendOpts, goArgs []string) int {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "✗ 找不到 go 命令")
+		return 1
+	}
+	tags, err := releaseTags(goBin, root, goArgs)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "✗ 读取 GOFLAGS:", err)
+		return 1
+	}
+	if hasDevTag(tags) {
+		fmt.Fprintln(os.Stderr, "✗ release 的 go build 选项（含 GOFLAGS）带了 dev tag，会构建开发服务器")
+		return 2
+	}
+	// 配置模式不认单前端的构建选项；它们只适用于没有 wf.config.json 的项目。
+	if fo.mode != "ssr" || fo.out != "" || fo.prerender != "auto" || fo.base != "/" || !fo.split || fo.noPublic {
+		fmt.Fprintln(os.Stderr, "✗ wf.config.json 项目由配置决定构建选项；请从命令行移除 -mode / -out / -prerender / -base / -split / -no-public")
+		return 2
+	}
+
+	// 为 overlay 中的 //go:embed 准备可匹配路径；即使构建失败也不会留下
+	// "旧源码 + 新产物"的错位组合。
+	if err := ensureOverlayPatterns(root, cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "✗ 准备 embed 占位:", err)
+		return 1
+	}
+	if _, code := buildProject(root, cfg, fo.modules); code != 0 {
+		return code
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "✗ 定位项目目录:", err)
+		return 1
+	}
+	overlay, err := prepareOverlay(absRoot, cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "✗ 准备 embed overlay:", err)
+		return 1
+	}
+	buildArgs := goArgs
+	if overlay != nil {
+		defer os.RemoveAll(filepath.Dir(overlay.Path))
+		var restore func()
+		buildArgs, restore, err = mergeOverlayArgs(goArgs, overlay)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "✗ 合并 embed overlay:", err)
+			return 1
+		}
+		defer restore()
+	}
+
+	fmt.Printf("[wf release] go build %s\n", strings.Join(buildArgs, " "))
+	cmd := exec.Command(goBin, append([]string{"build"}, buildArgs...)...)
 	cmd.Dir = root
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
